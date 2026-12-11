@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>NeXFiles · Transferência local</title>
+<style>
+  :root {
+    --bg: #111214; --card: #1b1c1f; --line: #2a2b30; --text: #ececef; --text2: #a2a3ab; --text3: #6f7078;
+    --accent: #3b82f6; --accent2: #2f6fdb; --ok: #34c77b; --danger: #ef5350; --r: 16px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f3f3f5; --card: #fff; --line: #e3e3e8; --text: #17181b; --text2: #55565d; --text3: #8b8c93; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 560px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; align-items: center; gap: 12px; margin: 8px 0 24px; }
+  .logo { width: 40px; height: 40px; border-radius: 10px; background: #000; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 6px; }
+  .logo i { border-radius: 1.5px; background: linear-gradient(135deg, #60a5fa, #a78bfa); opacity: .15; }
+  .logo i.on { opacity: 1; }
+  h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .sub { color: var(--text2); font-size: 13px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; margin-bottom: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; font-weight: 620; }
+  .card p { margin: 0 0 16px; color: var(--text2); font-size: 13px; }
+  .drop { border: 1.5px dashed var(--line); border-radius: 12px; padding: 24px 16px; text-align: center; color: var(--text2);
+    cursor: pointer; transition: border-color .15s, background .15s; }
+  .drop.hot { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .drop b { color: var(--text); display: block; margin-bottom: 2px; font-weight: 600; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 10px 16px; cursor: pointer;
+    background: var(--accent); color: #fff; min-height: 40px; }
+  button:active { background: var(--accent2); }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row.end { justify-content: flex-end; margin-top: 16px; }
+  ul { list-style: none; padding: 0; margin: 12px 0 0; }
+  li { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+  li:first-child { border-top: 0; }
+  .name { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+  .name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .size { color: var(--text3); font-size: 12px; white-space: nowrap; }
+  .bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .bar.ok i { background: var(--ok); }
+  .bar.err i { background: var(--danger); width: 100%; }
+  .status { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text2); margin-top: 12px; min-height: 20px; }
+  .status.ok { color: var(--ok); } .status.err { color: var(--danger); }
+  .spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; flex: none; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  a.dl { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 13px; }
+  .hidden { display: none !important; }
+  footer { text-align: center; color: var(--text3); font-size: 12px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="logo" id="logo"></div>
+    <div>
+      <h1 id="title">NeXFiles</h1>
+      <div class="sub">Transferência local · nada sai da sua rede</div>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>Enviar para este PC</h2>
+    <p>Os arquivos só são recebidos depois que alguém aceitar no PC.</p>
+    <input type="file" id="pick" multiple class="hidden">
+    <div class="drop" id="drop"><b>Escolher arquivos</b>ou arraste para cá</div>
+    <ul id="up-list"></ul>
+    <div class="status hidden" id="up-status"></div>
+    <div class="row end hidden" id="up-actions">
+      <button class="ghost" id="up-clear">Limpar</button>
+      <button id="up-send">Enviar</button>
+    </div>
+  </section>
+
+  <section class="card" id="down-card">
+    <h2>Receber deste PC</h2>
+    <p id="down-desc">Quando o PC compartilhar arquivos, eles aparecem aqui.</p>
+    <div class="row hidden" id="down-ask-row"><button id="down-ask">Pedir acesso</button></div>
+    <div class="status hidden" id="down-status"></div>
+    <ul id="down-list"></ul>
+    <div class="row end hidden" id="down-all-row"><button class="ghost" id="down-all">Baixar todos</button></div>
+  </section>
+
+  <footer>Mantenha esta página aberta até a transferência terminar.</footer>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const N = [1,0,0,1, 1,1,0,1, 1,0,1,1, 1,0,0,1];
+  $('logo').innerHTML = N.map(b => `<i class="${b ? 'on' : ''}"></i>`).join('');
+
+  const fmt = (n) => {
+    if (n < 1024) return n + ' bytes';
+    const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0).replace('.', ',') + ' ' + u[i];
+  };
+  const esc = (s) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const device = (() => {
+    const ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua)) return 'iPad';
+    if (/Android/.test(ua)) { const m = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\sBuild|\))/); return m && m[1].length < 32 ? m[1].trim() : 'Android'; }
+    if (/Macintosh/.test(ua)) return 'Mac';
+    if (/Windows/.test(ua)) return 'PC Windows';
+    if (/Linux/.test(ua)) return 'Linux';
+    return 'Navegador';
+  })();
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const api = async (method, url, body) => {
+    const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('erro ' + r.status));
+    return j;
+  };
+  const setStatus = (el, text, kind) => {
+    el.classList.remove('hidden', 'ok', 'err');
+    if (kind && kind !== 'wait') el.classList.add(kind);
+    el.innerHTML = (kind === 'wait' ? '<span class="spin"></span>' : '') + `<span>${esc(text)}</span>`;
+  };
+
+  let pcName = 'este PC';
+  let info = { sharing: 0 };
+
+  // ---------------------------------------------------------------- upload
+  let files = [];
+  let busy = false;
+  const renderUp = () => {
+    $('up-list').innerHTML = files.map((f, i) => `
+      <li><div class="name"><span>${esc(f.name)}</span><span class="size">${fmt(f.size)}</span></div>
+      <div class="bar" id="ub${i}"><i></i></div></li>`).join('');
+    $('up-actions').classList.toggle('hidden', !files.length);
+    $('up-send').disabled = busy || !files.length;
+    $('up-clear').disabled = busy;
+  };
+  const addFiles = (list) => {
+    if (busy) return;
+    for (const f of list) files.push(f);
+    $('up-status').classList.add('hidden');
+    renderUp();
+  };
+  $('drop').onclick = () => $('pick').click();
+  $('pick').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+  ['dragenter', 'dragover'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.add('hot'); }));
+  ['dragleave', 'drop'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.remove('hot'); }));
+  $('drop').addEventListener('drop', e => addFiles(e.dataTransfer.files));
+  $('up-clear').onclick = () => { files = []; $('up-status').classList.add('hidden'); renderUp(); };
+
+  const put = (url, file, bar) => new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', url);
+    x.upload.onprogress = (e) => { if (e.lengthComputable) bar.style.width = (e.loaded / e.total * 100) + '%'; };
+    x.onload = () => x.status === 200 ? resolve() : reject(new Error('erro ' + x.status));
+    x.onerror = () => reject(new Error('conexão perdida'));
+    x.send(file);
+  });
+
+  $('up-send').onclick = async () => {
+    if (!files.length || busy) return;
+    busy = true; renderUp();
+    const st = $('up-status');
+    try {
+      const { id } = await api('POST', '/api/offer', { from: device, files: files.map(f => ({ name: f.name, size: f.size })) });
+      setStatus(st, `Aguardando ${pcName} aceitar…`, 'wait');
+      let token = null;
+      for (;;) {
+        await sleep(700);
+        const s = await api('GET', '/api/offer/' + id);
+        if (s.status === 'accepted') { token = s.token; break; }
+        if (s.status === 'rejected') throw new Error('O PC recusou os arquivos');
+        if (s.status !== 'pending') throw new Error('O pedido expirou');
+      }
+      for (let i = 0; i < files.length; i++) {
+        setStatus(st, `Enviando ${i + 1} de ${files.length}…`, 'wait');
+        const bar = $('ub' + i);
+        try { await put(`/api/upload/${id}/${i}?t=${token}`, files[i], bar.firstChild); bar.classList.add('ok'); bar.firstChild.style.width = '100%'; }
+        catch (e) { bar.classList.add('err'); throw e; }
+      }
+      setStatus(st, files.length === 1 ? 'Arquivo enviado' : `${files.length} arquivos enviados`, 'ok');
+      files = [];
+      busy = false;
+      $('up-actions').classList.add('hidden');
+    } catch (e) {
+      setStatus(st, e.message, 'err');
+      busy = false; renderUp();
+    }
+  };
+
+  // -------------------------------------------------------------- download
+  let accessToken = sessionStorage.getItem('nx-token');
+  let asking = false;
+  const renderDown = async () => {
+    const shared = info.sharing > 0;
+    $('down-desc').textContent = shared
+      ? `${pcName} está compartilhando ${info.sharing === 1 ? '1 arquivo' : info.sharing + ' arquivos'} (${fmt(info.size)}).`
+      : 'Quando o PC compartilhar arquivos, eles aparecem aqui.';
+    if (!shared) {
+      $('down-ask-row').classList.add('hidden'); $('down-list').innerHTML = ''; $('down-all-row').classList.add('hidden');
+      return;
+    }
+    if (accessToken) {
+      try {
+        const { files: list } = await api('GET', '/api/files?t=' + accessToken);
+        $('down-ask-row').classList.add('hidden');
+        $('down-status').classList.add('hidden');
+        $('down-list').innerHTML = list.map(f => `
+          <li><div class="name"><span>${esc(f.name)}</span>
+          <span class="row"><span class="size">${fmt(f.size)}</span>
+          <a class="dl" href="/api/file/${f.i}?t=${accessToken}" download>Baixar</a></span></div></li>`).join('');
+        $('down-all-row').classList.toggle('hidden', list.length < 2);
+        return;
+      } catch { accessToken = null; sessionStorage.removeItem('nx-token'); }
+    }
+    $('down-list').innerHTML = ''; $('down-all-row').classList.add('hidden');
+    $('down-ask-row').classList.toggle('hidden', asking);
+  };
+  $('down-ask').onclick = async () => {
+    asking = true; $('down-ask-row').classList.add('hidden');
+    const st = $('down-status');
+    try {
+      const { id } = await api('POST', '/api/access', { from: device });
+      setStatus(st, `Aguardando ${pcName} permitir…`, 'wait');
+      for (;;) {
+        await sleep(700);
+        const s = await api('GET', '/api/access/' + id);
+        if (s.status === 'accepted') { accessToken = s.token; sessionStorage.setItem('nx-token', s.token); break; }
+        if (s.status === 'rejected') throw new Error('O PC recusou o acesso');
+        if (s.status !== 'pending') throw new Error('O pedido expirou');
+      }
+      asking = false; await renderDown();
+    } catch (e) { asking = false; setStatus(st, e.message, 'err'); $('down-ask-row').classList.remove('hidden'); }
+  };
+  $('down-all').onclick = async () => {
+    for (const a of document.querySelectorAll('#down-list a.dl')) { a.click(); await sleep(900); }
+  };
+
+  // ------------------------------------------------------------------ info
+  const poll = async () => {
+    try {
+      const prev = info.sharing + ':' + info.size;
+      info = await api('GET', '/api/info');
+      pcName = info.name;
+      $('title').textContent = info.name;
+      document.title = info.name + ' · NeXFiles';
+      if (prev !== info.sharing + ':' + info.size || !$('down-list').children.length) await renderDown();
+    } catch {}
+    setTimeout(poll, 3000);
+  };
+  renderUp();
+  poll();
+})();
+</script>
+</body>
+</html>

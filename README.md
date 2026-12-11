@@ -1,0 +1,147 @@
+<div align="center">
+
+<img src="assets/app-icon-256.png" width="112" alt="NeXFiles" />
+
+# NeXFiles
+
+**Um explorador de arquivos rápido, leve e bonito para Windows 11.**
+Escrito em Rust, com interface translúcida, abas, painel duplo, busca indexada e transferência de arquivos pela rede local.
+
+[![Download](https://img.shields.io/github/v/release/Kievy/NeXFiles?label=download&style=for-the-badge&color=3b82f6)](https://github.com/Kievy/NeXFiles/releases/latest)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-egui-DEA584?style=for-the-badge&logo=rust&logoColor=white)
+![Licença](https://img.shields.io/badge/licença-MIT-22c55e?style=for-the-badge)
+
+<img src="docs/screenshots/grade.png" alt="NeXFiles: visualização em grade com pré-visualização" width="900" />
+
+</div>
+
+---
+
+## ⬇️ Download
+
+Baixe o **`NeXFiles.exe`** na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest) e execute. Não precisa instalar: é um único executável de ~8 MB, sem dependências.
+
+> [!NOTE]
+> O executável não é assinado, então o Windows SmartScreen pode avisar na primeira execução. Clique em **Mais informações → Executar assim mesmo**.
+
+## ✨ Recursos
+
+| | |
+| --- | --- |
+| 🗂️ **Três visualizações** | Colunas (estilo Miller), lista com cabeçalho ordenável e grade com miniaturas. `Ctrl+1` `Ctrl+2` `Ctrl+3` |
+| 👁️ **Pré-visualização** | Imagens e vídeos, código com realce de sintaxe e números de linha, além dos metadados do arquivo. |
+| 🗃️ **Abas** | `Ctrl+T` abre, `Ctrl+W` fecha, `Ctrl+Shift+T` reabre; arraste para reordenar. As abas voltam ao reabrir o app. |
+| 🪟 **Painel duplo** | `Ctrl+D` mostra duas pastas lado a lado; arraste entre elas ou use `Shift+F5` (copiar) e `Shift+F6` (mover). |
+| 🔎 **Busca indexada** | Índice próprio dos nomes de arquivo, criado em segundo plano. Resultados instantâneos em todo o disco. |
+| 📡 **Transferência local** | No estilo do LocalSend e 100% offline: QR code para o celular, descoberta automática de outros PCs e nada é transferido sem você aceitar. |
+| 🖱️ **Seleção por arrasto** | Arraste em uma área vazia para selecionar vários itens; `Ctrl`/`Shift` somam à seleção. |
+| 📌 **Fixados** | Fixe pastas na barra lateral pelo menu ou arrastando-as; arraste para reordenar. |
+| 🕘 **Recentes** | Arquivos e pastas usados recentemente, com opção de remover um item ou limpar tudo. |
+| 📊 **Visão geral** | Uso do disco por categoria e sugestões do que dá para liberar (Lixeira, temporários). |
+| 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), fontes, tamanho do texto e densidade. |
+| ↔️ **Integração com o Windows** | Copiar/colar compatível com o Explorer, arrastar para outros apps, “Abrir com…”, propriedades, terminal aqui e Lixeira com contador. |
+
+## 📸 Capturas de tela
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/colunas.png" alt="Colunas com pré-visualização de código" /></td>
+    <td><img src="docs/screenshots/painel-duplo.png" alt="Painel duplo com seleção por arrasto" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Colunas com pré-visualização de código</sub></td>
+    <td align="center"><sub>Painel duplo e seleção por arrasto</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/configuracoes.png" alt="Configurações de aparência" /></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><sub>Configurações: tema, fundo translúcido e cor de destaque</sub></td>
+  </tr>
+</table>
+
+## ⌨️ Atalhos
+
+| Atalho | Ação |
+| --- | --- |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Colunas / lista / grade |
+| `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T` | Nova aba / fechar aba / reabrir aba |
+| `Ctrl+Tab` | Próxima aba |
+| `Ctrl+D` / `Tab` | Painel duplo / alternar painel |
+| `Shift+F5` / `Shift+F6` | Copiar / mover para o outro painel |
+| `Ctrl+F` | Buscar (Enter busca no índice) |
+| `Ctrl+L` ou `F4` | Editar o caminho |
+| `F2` | Renomear |
+| `Ctrl+Shift+N` | Nova pasta |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copiar / recortar / colar |
+| `Del` / `Shift+Del` | Lixeira / excluir permanentemente |
+| `Alt+←` / `Alt+→` / `Alt+↑` | Voltar / avançar / pasta acima |
+| `F5` | Atualizar |
+| `Ctrl+,` | Configurações |
+
+## 📡 Transferência local
+
+1. Clique no botão de transferência no rodapé da barra lateral.
+2. **No celular:** leia o QR code. A página aberta no navegador permite enviar arquivos ao PC ou baixar os que você compartilhou.
+3. **Entre PCs com o NeXFiles:** eles se encontram sozinhos na rede. Selecione arquivos e use **Enviar pela rede local…**.
+4. Toda transferência precisa ser aceita no app. Os arquivos recebidos vão para **Downloads** (ou a pasta que você escolher).
+
+Funciona sem internet. Usa as portas **53530/TCP** e **53531/UDP**; na primeira vez, o Windows pergunta se pode liberar o acesso à rede.
+
+## 🛠️ Compilar
+
+Requisitos: [Rust](https://rustup.rs/) (toolchain MSVC) e Windows 10/11. O fundo Mica/desfoque exige Windows 11.
+
+```powershell
+git clone https://github.com/Kievy/NeXFiles.git
+cd NeXFiles
+cargo build --release
+```
+
+O executável fica em `target\release\nexfiles.exe`, com o ícone embutido.
+As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de busca em `%LOCALAPPDATA%\NeXFiles\index.bin`.
+
+<details>
+<summary><b>Estrutura do código</b></summary>
+
+| Arquivo | Papel |
+| --- | --- |
+| `src/app.rs` | Estado, navegação, ações, atalhos, barra superior, janelas modais |
+| `src/views.rs` | Colunas, lista, grade, seleção por arrasto, barra de status, menus de contexto |
+| `src/sidebar.rs` | Barra lateral |
+| `src/preview.rs` | Painel de pré-visualização |
+| `src/overview.rs` | Página “Visão geral” |
+| `src/settings_ui.rs` / `src/settings.rs` | Tela e modelo de configurações |
+| `src/shell.rs` | Win32/Shell: operações de arquivo, área de transferência, DWM, unidades, recentes |
+| `src/thumbs.rs` | Miniaturas assíncronas (Shell + WIC) |
+| `src/tabs.rs` | Barra de abas e painel duplo |
+| `src/index.rs` | Índice de busca (varredura paralela, cache em disco) |
+| `src/lan.rs` | Transferência local: servidor HTTP, API, descoberta UDP, cliente PC↔PC |
+| `src/lan_ui.rs` | Painel de transferência (QR code) e pedidos de aprovação |
+| `assets/lan/index.html` | Página servida aos celulares/navegadores |
+| `src/theme.rs` / `src/widgets.rs` | Paleta, tipografia, espaçamentos (grade de 8 pt) e widgets próprios |
+
+</details>
+
+<details>
+<summary><b>Ícones</b></summary>
+
+Ícones de interface: [Reicon](https://reicon.dev/) (`reicon`) e glifos de tipos de arquivo (`reicon-file`), licença MIT.
+Para regenerar a partir dos pacotes npm:
+
+```powershell
+python tools/extract_icons.py <reicon/package> <reicon-file/package>
+```
+
+O ícone do app (`assets/app-icon.svg`) é convertido em `app.ico` por `tools/icongen`:
+
+```powershell
+cd tools/icongen; cargo run --release -- app ../../assets
+```
+
+</details>
+
+## 📄 Licença
+
+[MIT](LICENSE)
