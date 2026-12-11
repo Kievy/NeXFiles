@@ -85,7 +85,7 @@ impl App {
         } else {
             format!("Lixeira · {} · {}", util::format_count(rb_items as usize, "item", "itens"), util::format_size(rb_size))
         };
-        let trash = widgets::icon_button(&mut fui, &pal, Icon::Trash2, &tip, false);
+        let trash = widgets::icon_button(&mut fui, &pal, Icon::Trash2, &tip, self.p.loc == Location::RecycleBin);
         if rb_items > 0 {
             // Count badge on the icon's top-right corner.
             let label = if rb_items > 99 { "99+".to_string() } else { rb_items.to_string() };
@@ -109,6 +109,10 @@ impl App {
             if widgets::menu_item(ui, &pal, ty, Some(Icon::Trash2.into()), "Abrir Lixeira", "", false).clicked() {
                 acts.push(Action::OpenRecycleBin);
             }
+            if widgets::menu_item(ui, &pal, ty, Some(Icon::Export.into()), "Abrir no Explorador", "", false).clicked() {
+                crate::shell::open_recycle_bin();
+            }
+            widgets::menu_separator(ui, &pal);
             if widgets::menu_item(ui, &pal, ty, Some(Icon::X.into()), "Esvaziar Lixeira…", "", true).clicked() {
                 acts.push(Action::AskEmptyRecycleBin);
             }
@@ -220,7 +224,7 @@ impl App {
         let mut reorder: Option<(usize, f32)> = None;
         if open {
             for (i, path) in pins.iter().enumerate() {
-                let p = Place { icon: Icon::Folder.into(), label: util::display_name(path), loc: Location::Dir(path.clone()), removable: true };
+                let p = Place { icon: self.pin_icon(path).into(), label: util::display_name(path), loc: Location::Dir(path.clone()), removable: true };
                 let (rect, resp) = self.place_row_ex(ui, &p, true);
                 rows.push(rect);
                 if resp.dragged() {
@@ -351,6 +355,9 @@ impl App {
                 }
                 widgets::menu_separator(ui, &pal);
                 if removable {
+                    if widgets::menu_item(ui, &pal, ty, Some(Icon::Palette.into()), "Alterar ícone…", "", false).clicked() {
+                        acts.push(Action::PinIcon(path.clone()));
+                    }
                     if widgets::menu_item(ui, &pal, ty, Some(Icon::Pin.into()), "Desafixar", "", false).clicked() {
                         acts.push(Action::RemoveFavorite(path.clone()));
                     }
@@ -417,4 +424,97 @@ impl App {
 /// Index a row dragged to pointer height `y` would be inserted at.
 fn rows_insert_index(rows: &[Rect], y: f32) -> usize {
     rows.iter().position(|r| y < r.center().y).unwrap_or(rows.len())
+}
+
+impl App {
+    /// Icon of a pinned folder (the user's choice, or a plain folder).
+    pub fn pin_icon(&self, path: &std::path::Path) -> Icon {
+        self.settings.pin_icons.get(&path.display().to_string()).and_then(|n| Icon::from_name(n)).unwrap_or(Icon::Folder)
+    }
+
+    /// Grid of the icon library for a pinned folder.
+    pub fn icon_picker(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.icon_pick.clone() else { return };
+        let (pal, ty) = (self.pal.clone(), self.ty);
+        let current = self.pin_icon(&path);
+        let mut chosen: Option<Option<Icon>> = None;
+        let mut close = false;
+        let filter_id = Id::unique("icon-filter");
+        let mut filter = ctx.data(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
+        let modal = egui::Modal::new(Id::unique("nx-icon-pick"))
+            .backdrop_color(egui::Color32::from_black_alpha(if pal.dark { 110 } else { 60 }))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.elevated)
+                    .corner_radius(cr(sp::R_XL))
+                    .inner_margin(sp::S3 as i8)
+                    .stroke(Stroke::new(1.0, pal.elevated_border)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(452.0);
+                ui.spacing_mut().item_spacing = vec2(sp::S1, sp::S1);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(sp::S4, sp::S4), Sense::hover());
+                    icons::paint(ui.painter(), current, r, pal.accent);
+                    ui.label(egui::RichText::new(format!("Ícone de “{}”", util::display_name(&path))).font(ty.title()).color(pal.text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::icon_button(ui, &pal, Icon::X, "Fechar (Esc)", false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                let w = ui.available_width();
+                widgets::search_field(ui, &pal, ty, filter_id.with("edit"), &mut filter, "Filtrar ícones", "", w);
+                let f = filter.trim().to_lowercase();
+                let list: Vec<Icon> = Icon::ALL.iter().copied().filter(|i| f.is_empty() || i.name().contains(&f)).collect();
+                let cell = 44.0;
+                let cols = ((w / cell).floor() as usize).max(1);
+                egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for row in list.chunks(cols) {
+                        ui.horizontal(|ui| {
+                            for ic in row {
+                                let (r, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                                let on = *ic == current;
+                                let fill = if on { pal.accent_soft } else if resp.hovered() { pal.hover } else { egui::Color32::TRANSPARENT };
+                                ui.painter().rect_filled(r.shrink(2.0), cr(sp::R_MD), fill);
+                                if on {
+                                    ui.painter().rect_stroke(r.shrink(2.0), cr(sp::R_MD), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+                                }
+                                icons::paint_centered(ui.painter(), *ic, r, 20.0, if on { pal.accent } else { pal.text });
+                                if resp.on_hover_text(ic.name()).clicked() {
+                                    chosen = Some(Some(*ic));
+                                }
+                            }
+                        });
+                    }
+                    if list.is_empty() {
+                        ui.label(egui::RichText::new("Nenhum ícone encontrado").font(ty.small()).color(pal.text_3));
+                    }
+                });
+                ui.add_space(sp::S1);
+                ui.horizontal(|ui| {
+                    if widgets::button(ui, &pal, ty, "Restaurar padrão", false, false).clicked() {
+                        chosen = Some(None);
+                    }
+                });
+            });
+        ctx.data_mut(|d| d.insert_temp(filter_id, filter));
+        if let Some(c) = chosen {
+            let key = path.display().to_string();
+            match c {
+                Some(ic) => {
+                    self.settings.pin_icons.insert(key, ic.name().to_string());
+                }
+                None => {
+                    self.settings.pin_icons.remove(&key);
+                }
+            }
+            close = true;
+        }
+        if close || modal.should_close() {
+            self.icon_pick = None;
+            ctx.data_mut(|d| d.remove::<String>(filter_id));
+        }
+    }
 }

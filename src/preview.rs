@@ -44,6 +44,14 @@ impl Preview {
         Self { ctx, text_path: None, text: None, rx: None, galley_key: None, galley: None, dims: None }
     }
 
+    /// Drop the loaded text and layouts (reloaded when shown again).
+    pub fn trim(&mut self) {
+        self.text_path = None;
+        self.text = None;
+        self.rx = None;
+        self.invalidate_layout();
+    }
+
     pub fn invalidate_layout(&mut self) {
         self.galley_key = None;
         self.galley = None;
@@ -150,13 +158,24 @@ impl App {
             self.code_box(ui, box_rect, &e);
             y = box_rect.max.y + sp::S2;
         } else {
-            let side = w.min((inner.height() * 0.45).max(120.0)).min(360.0);
-            let box_rect = Rect::from_min_size(pos2(inner.center().x - side / 2.0, y + sp::S1), vec2(side, side));
+            // Images and videos fill the pane's width (and grow with it);
+            // icons stay a square in the middle.
+            let box_h = (inner.height() * 0.55).max(120.0);
+            let side = w.min(box_h).min(360.0);
+            let box_rect = if thumb {
+                Rect::from_min_size(pos2(inner.min.x, y + sp::S1), vec2(w, box_h.min(w * 1.25)))
+            } else {
+                Rect::from_min_size(pos2(inner.center().x - side / 2.0, y + sp::S1), vec2(side, side))
+            };
             let mut drawn = false;
+            let mut bottom = box_rect.max.y;
             if thumb {
-                let px = bucket(side * ppp);
-                if let Some((tex, size)) = self.thumbs.get(&e.path, px, ThumbKind::Thumbnail) {
+                let px = bucket(box_rect.width().max(box_rect.height()) * ppp);
+                if let Some((tex, size)) = self.thumbs.get_or_nearest(&e.path, px, ThumbKind::Thumbnail) {
+                    // Top-aligned so the details sit right under the picture.
                     let fit = crate::views::fit_rect(box_rect, size);
+                    let fit = fit.translate(vec2(0.0, box_rect.min.y - fit.min.y));
+                    bottom = fit.max.y;
                     ui.painter().image(tex, fit, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     drawn = true;
                     if e.kind == Kind::Video {
@@ -179,7 +198,7 @@ impl App {
                 let s = if e.is_dir { side * 0.6 } else { side * 0.42 };
                 icons::paint_centered(ui.painter(), ic, box_rect, s.min(128.0), color);
             }
-            y = box_rect.max.y + sp::S2;
+            y = bottom + sp::S2;
         }
 
         // --- Title
@@ -212,11 +231,20 @@ impl App {
         if !e.is_dir {
             rows.push(("Tamanho", format!("{} ({} bytes)", util::format_size(e.size), group_digits(e.size))));
         }
-        if let Some(t) = e.created {
-            rows.push(("Criado", util::format_date_long(t)));
-        }
-        if let Some(t) = e.modified {
-            rows.push(("Modificado", util::format_date_long(t)));
+        // In the Recycle Bin the entry's path is the hidden `$R…` file; show where it came from.
+        let binned = self.recycle_items.get(&e.path).map(|it| it.original.clone());
+        if let Some(orig) = &binned {
+            if let Some(t) = e.modified {
+                rows.push(("Excluído em", util::format_date_long(t)));
+            }
+            rows.push(("Local original", orig.parent().map(|p| p.display().to_string()).unwrap_or_default()));
+        } else {
+            if let Some(t) = e.created {
+                rows.push(("Criado", util::format_date_long(t)));
+            }
+            if let Some(t) = e.modified {
+                rows.push(("Modificado", util::format_date_long(t)));
+            }
         }
         if e.kind == Kind::Image {
             if let Some((iw, ih)) = self.preview.dims(&e.path) {
@@ -230,7 +258,9 @@ impl App {
                 rows.push(("Linguagem", lang.to_string()));
             }
         }
-        rows.push(("Local", e.path.parent().map(|p| p.display().to_string()).unwrap_or_default()));
+        if binned.is_none() {
+            rows.push(("Local", e.path.parent().map(|p| p.display().to_string()).unwrap_or_default()));
+        }
 
         let row_h = sp::S3;
         for (k, v) in rows {
@@ -249,6 +279,15 @@ impl App {
             let br = Rect::from_min_size(pos2(inner.min.x, by), vec2(w, sp::S3));
             let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)));
             bui.spacing_mut().item_spacing.x = sp::S1;
+            if binned.is_some() {
+                if widgets::pill_button(&mut bui, &pal, ty, "Restaurar").clicked() {
+                    self.actions.push(Action::Restore { all: false });
+                }
+                if widgets::pill_button(&mut bui, &pal, ty, "Propriedades").clicked() {
+                    self.actions.push(Action::Properties(e.path.clone()));
+                }
+                return;
+            }
             if widgets::pill_button(&mut bui, &pal, ty, "Abrir").clicked() {
                 self.actions.push(Action::OpenEntry(e.path.clone(), e.is_dir));
             }

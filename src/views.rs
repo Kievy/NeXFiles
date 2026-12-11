@@ -63,6 +63,7 @@ impl App {
     pub fn content(&mut self, ui: &mut Ui, rect: Rect, split: bool) {
         let pal = self.pal.clone();
         ui.painter().rect_filled(rect, cr(sp::R_LG), pal.content_bg);
+        crate::fx::paint(ui.painter(), rect, cr(sp::R_LG), &self.settings, &pal);
         let focused = split && !self.drawing_inactive;
         let border = if focused { Stroke::new(1.5, pal.accent.gamma_multiply(0.7)) } else { Stroke::new(1.0, pal.content_border) };
 
@@ -84,6 +85,17 @@ impl App {
                     None => (Arc::new(Vec::new()), Arc::new(Vec::new()), true),
                 };
                 self.list_or_grid(&mut ui, body, entries, order, None, loading, None, "Nenhum item recente");
+            }
+            Location::RecycleBin => {
+                let body = self.recycle_bar(&mut ui, body);
+                let key = self.order_key(true);
+                let (entries, order, loading) = match &mut self.recycle_list {
+                    Some(r) => (r.entries.clone(), r.ordered(&key), r.loading),
+                    None => (Arc::new(Vec::new()), Arc::new(Vec::new()), true),
+                };
+                let mut cui = crate::app::child(&mut ui, body);
+                cui.set_clip_rect(body);
+                self.list_or_grid(&mut cui, body, entries, order, None, loading, None, "A Lixeira está vazia");
             }
             Location::Search { .. } => {
                 let key = self.order_key(false);
@@ -211,6 +223,34 @@ impl App {
         ui.painter().text(c + vec2(0.0, sp::S5), Align2::CENTER_CENTER, msg, self.ty.body(), pal.text_3);
     }
 
+    /// Recycle Bin header: summary and the main actions. Returns the rest.
+    fn recycle_bar(&mut self, ui: &mut Ui, body: Rect) -> Rect {
+        let (pal, ty) = (self.pal.clone(), self.ty);
+        let bar = Rect::from_min_size(body.min, vec2(body.width(), sp::S6));
+        let (bytes, n) = *self.recycle.lock().unwrap();
+        let text = if n == 0 { "A Lixeira está vazia".to_string() } else { format!("{} · {}", util::format_count(n as usize, "item", "itens"), util::format_size(bytes)) };
+        icons::paint(ui.painter(), Icon::Trash2, Rect::from_min_size(pos2(bar.min.x + sp::S2, bar.center().y - 8.0), vec2(sp::ICON, sp::ICON)), pal.text_2);
+        widgets::text_left(ui.painter(), pos2(bar.min.x + sp::S2 + sp::ICON + sp::S1, bar.center().y), &text, ty.body(), pal.text_2, bar.width() * 0.5);
+        let mut bui = ui.new_child(
+            egui::UiBuilder::new().max_rect(bar.shrink2(vec2(sp::S2, 0.0))).layout(egui::Layout::right_to_left(Align::Center)),
+        );
+        bui.spacing_mut().item_spacing.x = sp::S1;
+        let sel = self.p.sel.set.iter().filter(|p| self.recycle_items.contains_key(*p)).count();
+        if n > 0 && widgets::button(&mut bui, &pal, ty, "Esvaziar Lixeira", false, true).clicked() {
+            self.actions.push(Action::AskEmptyRecycleBin);
+        }
+        if sel > 0 {
+            let label = if sel == 1 { "Restaurar".to_string() } else { format!("Restaurar {sel} itens") };
+            if widgets::button(&mut bui, &pal, ty, &label, true, false).clicked() {
+                self.actions.push(Action::Restore { all: false });
+            }
+        } else if n > 0 && widgets::button(&mut bui, &pal, ty, "Restaurar tudo", false, false).clicked() {
+            self.actions.push(Action::Restore { all: true });
+        }
+        widgets::hairline(ui.painter(), pos2(body.min.x, bar.max.y), pos2(body.max.x, bar.max.y), pal.separator);
+        Rect::from_min_max(pos2(body.min.x, bar.max.y + 1.0), body.max)
+    }
+
     // -----------------------------------------------------------------------
     // Shared item behaviour
 
@@ -249,9 +289,11 @@ impl App {
             }
             self.p.sel.only(&e.path);
         }
+        let in_bin = self.p.loc == Location::RecycleBin;
         if resp.drag_started_by(egui::PointerButton::Primary) && self.p.rename.is_none() {
             let origin = ui.input(|i| i.pointer.press_origin());
-            if grab.is_some_and(|g| origin.is_some_and(|o| !g.contains(o))) {
+            // Deleted items aren't dragged anywhere: the drag selects instead.
+            if in_bin || grab.is_some_and(|g| origin.is_some_and(|o| !g.contains(o))) {
                 marquee = true;
             } else {
                 self.begin_drag(&e.path);
@@ -263,7 +305,11 @@ impl App {
         let favorite = self.settings.favorites.contains(&e.path);
         let other = self.other_pane_dir().is_some();
         let recents = self.p.loc == Location::Recents;
-        resp.context_menu(|ui| item_menu(ui, &pal, ty, e, sel_count, favorite, other, recents, &mut acts));
+        if in_bin {
+            resp.context_menu(|ui| recycle_item_menu(ui, &pal, ty, e, sel_count, &mut acts));
+        } else {
+            resp.context_menu(|ui| item_menu(ui, &pal, ty, e, sel_count, favorite, other, recents, &mut acts));
+        }
         // Middle-click a folder: open it in a new tab.
         if resp.middle_clicked() && e.is_dir {
             acts.push(Action::NewTab(Location::Dir(e.path.clone())));
@@ -356,6 +402,12 @@ impl App {
             if self.p.loc == Location::Recents {
                 let mut acts = Vec::new();
                 resp.context_menu(|ui| recents_menu(ui, &pal, ty, &mut acts));
+                self.actions.extend(acts);
+            }
+            if self.p.loc == Location::RecycleBin {
+                let mut acts = Vec::new();
+                let has = !self.recycle_items.is_empty();
+                resp.context_menu(|ui| recycle_bg_menu(ui, &pal, ty, has, &mut acts));
                 self.actions.extend(acts);
             }
             return;
@@ -485,7 +537,8 @@ impl App {
             cols.push((x_loc, x_loc + loc_w, "Local", None, false));
         }
         if date_w > 0.0 {
-            cols.push((x_date, x_date + date_w, "Modificado", Some(SortKey::Modified), false));
+            let label = if self.p.loc == Location::RecycleBin { "Excluído em" } else { "Modificado" };
+            cols.push((x_date, x_date + date_w, label, Some(SortKey::Modified), false));
         }
         if kind_w > 0.0 {
             cols.push((x_kind, x_kind + kind_w, "Tipo", Some(SortKey::Kind), false));
@@ -567,6 +620,9 @@ impl App {
                     // Search results: show the folder relative to the search
                     // root (the useful tail), else the full parent path.
                     let parent = match (&self.p.loc, e.path.parent()) {
+                        (Location::RecycleBin, _) => {
+                            self.recycle_items.get(&e.path).and_then(|i| i.original.parent()).map(|p| p.display().to_string()).unwrap_or_default()
+                        }
                         (Location::Search { root, .. }, Some(par)) => match par.strip_prefix(root) {
                             Ok(rel) if rel.as_os_str().is_empty() => util::display_name(root),
                             Ok(rel) => rel.display().to_string(),
@@ -963,6 +1019,7 @@ impl App {
         let root_icon = match &self.p.loc {
             Location::Dir(_) | Location::Search { .. } => Icon::HardDrive,
             Location::Recents => Icon::Clock,
+            Location::RecycleBin => Icon::Trash2,
             Location::Overview => Icon::ChartSquare,
         };
         icons::paint(&p, root_icon, Rect::from_min_size(pos2(x, y - 7.0), vec2(14.0, 14.0)), pal.text_2);
@@ -1031,6 +1088,13 @@ impl App {
                         }
                         return t;
                     }
+                    None => return String::new(),
+                }
+            }
+            Location::RecycleBin => {
+                let key = self.order_key(true);
+                match &mut self.recycle_list {
+                    Some(r) => (r.entries.clone(), r.ordered(&key)),
                     None => return String::new(),
                 }
             }
@@ -1122,6 +1186,17 @@ pub fn item_menu(ui: &mut Ui, pal: &Palette, ty: Type, e: &Entry, sel_count: usi
             acts.push(Action::AddFavorite(e.path.clone()));
         }
     }
+    if single && crate::archive::is_archive(&e.path) {
+        if mi(ui, Icon::FileZip, "Extrair aqui", "Duplo clique") {
+            acts.push(Action::Extract { archive: e.path.clone(), dest: None });
+        }
+        if mi(ui, Icon::FolderOpen, "Extrair para…", "") {
+            acts.push(Action::ExtractTo(e.path.clone()));
+        }
+    }
+    if mi(ui, Icon::FileZip, "Compactar em .zip", "") {
+        acts.push(Action::Compress);
+    }
     if mi(ui, Icon::Airdrop, "Enviar pela rede local…", "") {
         acts.push(Action::LanShareSelection);
     }
@@ -1133,12 +1208,46 @@ pub fn item_menu(ui: &mut Ui, pal: &Palette, ty: Type, e: &Entry, sel_count: usi
     if single && mi(ui, Icon::Export, "Mostrar no Explorador", "") {
         acts.push(Action::ShowInExplorer(e.path.clone()));
     }
-    if single && mi(ui, Icon::InfoCircle, "Propriedades", "") {
+    if mi(ui, Icon::InfoCircle, "Propriedades", "Alt+Enter") {
         acts.push(Action::Properties(e.path.clone()));
     }
     widgets::menu_separator(ui, pal);
     if widgets::menu_item(ui, pal, ty, Some(Icon::Trash2.into()), "Mover para a Lixeira", "Del", true).clicked() {
         acts.push(Action::Delete(false));
+    }
+}
+
+/// Right-click on a deleted item.
+pub fn recycle_item_menu(ui: &mut Ui, pal: &Palette, ty: Type, e: &Entry, sel_count: usize, acts: &mut Vec<Action>) {
+    widgets::prepare_menu(ui);
+    let mi = |ui: &mut Ui, ic: Icon, label: &str, sc: &str| widgets::menu_item(ui, pal, ty, Some(ic.into()), label, sc, false).clicked();
+    let label = if sel_count > 1 { format!("Restaurar {sel_count} itens") } else { "Restaurar".to_string() };
+    if mi(ui, Icon::Refresh, &label, "") {
+        acts.push(Action::Restore { all: false });
+    }
+    if mi(ui, Icon::InfoCircle, "Propriedades", "Alt+Enter") {
+        acts.push(Action::Properties(e.path.clone()));
+    }
+    widgets::menu_separator(ui, pal);
+    if widgets::menu_item(ui, pal, ty, Some(Icon::Trash2.into()), "Excluir permanentemente", "Del", true).clicked() {
+        acts.push(Action::AskPurge);
+    }
+}
+
+/// Right-click on empty space in the Recycle Bin.
+pub fn recycle_bg_menu(ui: &mut Ui, pal: &Palette, ty: Type, has_items: bool, acts: &mut Vec<Action>) {
+    widgets::prepare_menu(ui);
+    if widgets::menu_item(ui, pal, ty, Some(Icon::Refresh.into()), "Atualizar", "F5", false).clicked() {
+        acts.push(Action::Refresh);
+    }
+    if has_items {
+        if widgets::menu_item(ui, pal, ty, Some(Icon::Refresh.into()), "Restaurar todos os itens", "", false).clicked() {
+            acts.push(Action::Restore { all: true });
+        }
+        widgets::menu_separator(ui, pal);
+        if widgets::menu_item(ui, pal, ty, Some(Icon::Trash2.into()), "Esvaziar Lixeira…", "", true).clicked() {
+            acts.push(Action::AskEmptyRecycleBin);
+        }
     }
 }
 

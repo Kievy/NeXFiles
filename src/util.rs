@@ -100,3 +100,8 @@ pub fn unique_name(dir: &Path, base: &str, ext: &str) -> PathBuf {
 pub fn snap8(v: f32) -> f32 {
     (v / 8.0).round() * 8.0
 }
+
+/// Nanoseconds since the Unix epoch (cheap unique-ish suffixes).
+pub fn now_nanos() -> u128 {
+    SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}

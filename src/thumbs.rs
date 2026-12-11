@@ -48,6 +48,15 @@ enum State {
     Failed,
 }
 
+impl State {
+    fn bytes(&self) -> usize {
+        match self {
+            State::Ready(_, [w, h]) => w * h * 4,
+            _ => 0,
+        }
+    }
+}
+
 struct Queue {
     items: Mutex<VecDeque<Key>>,
     dropped: Mutex<Vec<Key>>,
@@ -55,7 +64,8 @@ struct Queue {
 }
 
 const MAX_QUEUE: usize = 192;
-const MAX_TEXTURES: usize = 700;
+/// Texture memory budget (RGBA bytes). Older thumbnails are evicted first.
+const MAX_BYTES: usize = 48 << 20;
 const WORKERS: usize = 3;
 
 pub struct Thumbs {
@@ -66,8 +76,10 @@ pub struct Thumbs {
 }
 
 /// Size buckets keep the number of distinct textures low.
+const BUCKETS: [u32; 7] = [32, 64, 128, 256, 512, 1024, 2048];
+
 pub fn bucket(px: f32) -> u32 {
-    [32u32, 64, 128, 256, 512, 1024].into_iter().find(|&b| b as f32 >= px).unwrap_or(1024)
+    BUCKETS.into_iter().find(|&b| b as f32 >= px).unwrap_or(2048)
 }
 
 impl Thumbs {
@@ -133,16 +145,24 @@ impl Thumbs {
         if uploaded == 24 {
             ctx.request_repaint();
         }
-        if self.cache.len() > MAX_TEXTURES {
-            let mut ages: Vec<(u64, Key)> = self
+        let bytes: usize = self.cache.values().map(|(s, _)| s.bytes()).sum();
+        if bytes > MAX_BYTES || self.cache.len() > 4000 {
+            // Evict least recently used down to 3/4 of the budget.
+            let mut ages: Vec<(u64, usize, Key)> = self
                 .cache
                 .iter()
                 .filter(|(_, (s, _))| !matches!(s, State::Pending))
-                .map(|(k, (_, lu))| (*lu, k.clone()))
+                .map(|(k, (s, lu))| (*lu, s.bytes(), k.clone()))
                 .collect();
             ages.sort_by_key(|a| a.0);
-            for (_, k) in ages.into_iter().take(self.cache.len() - MAX_TEXTURES * 3 / 4) {
+            let (mut left, mut n) = (bytes, self.cache.len());
+            for (lu, b, k) in ages {
+                if (left <= MAX_BYTES * 3 / 4 && n <= 3000) || lu == self.frame {
+                    break;
+                }
                 self.cache.remove(&k);
+                left -= b;
+                n -= 1;
             }
         }
     }
@@ -170,9 +190,33 @@ impl Thumbs {
         None
     }
 
+    /// Like `get`, but while that size loads, shows the closest one already
+    /// made (no spinner flash when a preview grows).
+    pub fn get_or_nearest(&mut self, path: &Path, px: u32, kind: ThumbKind) -> Option<(TextureId, egui::Vec2)> {
+        if let Some(t) = self.get(path, px, kind) {
+            return Some(t);
+        }
+        let frame = self.frame;
+        BUCKETS.iter().rev().filter(|&&b| b != px).find_map(|&b| {
+            let key = Key { path: path.to_path_buf(), px: b, kind };
+            match self.cache.get_mut(&key) {
+                Some((State::Ready(t, [w, h]), lu)) => {
+                    *lu = frame;
+                    Some((t.id(), egui::vec2(*w as f32, *h as f32)))
+                }
+                _ => None,
+            }
+        })
+    }
+
     pub fn is_failed(&self, path: &Path, px: u32, kind: ThumbKind) -> bool {
         let key = Key { path: path.to_path_buf(), px, kind };
         matches!(self.cache.get(&key), Some((State::Failed, _)))
+    }
+
+    /// Release every texture (e.g. while the window is minimized).
+    pub fn trim(&mut self) {
+        self.cache.retain(|_, (s, _)| matches!(s, State::Pending));
     }
 
     /// Drop queued work (e.g. after navigating away).

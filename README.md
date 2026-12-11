@@ -20,7 +20,10 @@ Escrito em Rust, com interface translúcida, abas, painel duplo, busca indexada 
 
 ## ⬇️ Download
 
-Baixe o **`NeXFiles.exe`** na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest) e execute. Não precisa instalar: é um único executável de ~8 MB, sem dependências.
+Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest), escolha:
+
+- **`NeXFiles-Setup-x.y.z.exe`**: instalador. Cria atalhos no menu Iniciar (e na Área de Trabalho, se quiser) e aparece em *Aplicativos instalados* para desinstalar. Não exige administrador: instala só para você ou para todos os usuários.
+- **`NeXFiles.exe`**: versão portátil. Um único executável de ~8 MB, sem dependências. É só executar.
 
 > [!NOTE]
 > O executável não é assinado, então o Windows SmartScreen pode avisar na primeira execução. Clique em **Mais informações → Executar assim mesmo**.
@@ -39,8 +42,13 @@ Baixe o **`NeXFiles.exe`** na página de [**Releases**](https://github.com/Kievy
 | 📌 **Fixados** | Fixe pastas na barra lateral pelo menu ou arrastando-as; arraste para reordenar. |
 | 🕘 **Recentes** | Arquivos e pastas usados recentemente, com opção de remover um item ou limpar tudo. |
 | 📊 **Visão geral** | Uso do disco por categoria e sugestões do que dá para liberar (Lixeira, temporários). |
-| 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), fontes, tamanho do texto e densidade. |
-| ↔️ **Integração com o Windows** | Copiar/colar compatível com o Explorer, arrastar para outros apps, “Abrir com…”, propriedades, terminal aqui e Lixeira com contador. |
+| 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), escala da interface, granulado, dither e degradê ajustáveis, ícone das pastas fixadas, fontes e densidade. |
+| 🪶 **Leve** | O índice de busca só é carregado quando você busca e sai da memória quando fica parado; ao minimizar, o app devolve a memória ao Windows. |
+| 🗜️ **Arquivos compactados** | Duplo clique extrai `.zip`, `.7z`, `.rar`, `.tar.*` e `.cab` ali mesmo; também há **Extrair para…** (com seletor de pasta próprio) e **Compactar em .zip**. |
+| 📋 **Copiar e mover com progresso** | Cópia feita pelo próprio app: velocidade, tempo restante, cancelar e um diálogo próprio para nomes repetidos (substituir, ignorar, manter ambos). Mover no mesmo disco é instantâneo. |
+| 🗑️ **Lixeira integrada** | Veja, restaure e exclua de vez os itens da Lixeira sem sair do app, com o local original e a data de exclusão. |
+| ℹ️ **Propriedades** | Janela própria com tamanho (calculado em segundo plano), tamanho em disco, datas, atributos e renomear; também para discos e seleções múltiplas. `Alt+Enter` |
+| ↔️ **Integração com o Windows** | Copiar/colar compatível com o Explorer, arrastar para outros apps, “Abrir com…”, terminal aqui e Lixeira com contador. |
 
 ## 📸 Capturas de tela
 
@@ -73,6 +81,8 @@ Baixe o **`NeXFiles.exe`** na página de [**Releases**](https://github.com/Kievy
 | `Ctrl+F` | Buscar (Enter busca no índice) |
 | `Ctrl+L` ou `F4` | Editar o caminho |
 | `F2` | Renomear |
+| `Alt+Enter` | Propriedades |
+| `Ctrl+=` / `Ctrl+−` / `Ctrl+0` | Aumentar / diminuir / restaurar a escala |
 | `Ctrl+Shift+N` | Nova pasta |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copiar / recortar / colar |
 | `Del` / `Shift+Del` | Lixeira / excluir permanentemente |
@@ -100,6 +110,11 @@ cargo build --release
 ```
 
 O executável fica em `target\release\nexfiles.exe`, com o ícone embutido.
+Para gerar o instalador, com o [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado:
+
+```powershell
+iscc installer\nexfiles.iss   # gera dist\NeXFiles-Setup-<versão>.exe
+```
 As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de busca em `%LOCALAPPDATA%\NeXFiles\index.bin`.
 
 <details>
@@ -115,6 +130,11 @@ As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de bu
 | `src/settings_ui.rs` / `src/settings.rs` | Tela e modelo de configurações |
 | `src/shell.rs` | Win32/Shell: operações de arquivo, área de transferência, DWM, unidades, recentes |
 | `src/thumbs.rs` | Miniaturas assíncronas (Shell + WIC) |
+| `src/fileops.rs` / `src/jobs.rs` | Copiar/mover com progresso e conflitos; tarefas em segundo plano |
+| `src/archive.rs` | Extrair e compactar (via `tar.exe` do Windows) |
+| `src/recycle.rs` | Lixeira: listar, restaurar, excluir |
+| `src/props.rs` / `src/picker.rs` | Janela de propriedades e seletor de pasta |
+| `src/fx.rs` | Granulado, dither e degradê |
 | `src/tabs.rs` | Barra de abas e painel duplo |
 | `src/index.rs` | Índice de busca (varredura paralela, cache em disco) |
 | `src/lan.rs` | Transferência local: servidor HTTP, API, descoberta UDP, cliente PC↔PC |

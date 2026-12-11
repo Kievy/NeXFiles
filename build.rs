@@ -30,12 +30,23 @@ fn gen_enum(code: &mut String, name: &str, dir: &Path) {
     for f in &files {
         writeln!(code, "    {},", pascal(&f.file_stem().unwrap().to_string_lossy())).unwrap();
     }
-    writeln!(code, "}}\n\nimpl {name} {{\n    pub fn svg(self) -> &'static [u8] {{\n        match self {{").unwrap();
+    writeln!(code, "}}\n\n#[allow(dead_code)]\nimpl {name} {{\n    pub fn svg(self) -> &'static [u8] {{\n        match self {{").unwrap();
     for f in &files {
         let v = pascal(&f.file_stem().unwrap().to_string_lossy());
         writeln!(code, "            {name}::{v} => include_bytes!(r\"{}\"),", f.display()).unwrap();
     }
-    writeln!(code, "        }}\n    }}\n}}\n").unwrap();
+    writeln!(code, "        }}\n    }}\n").unwrap();
+    // Every variant, and the kebab-case file name (stable for settings).
+    writeln!(code, "    pub const ALL: &'static [{name}] = &[").unwrap();
+    for f in &files {
+        writeln!(code, "        {name}::{},", pascal(&f.file_stem().unwrap().to_string_lossy())).unwrap();
+    }
+    writeln!(code, "    ];\n\n    pub fn name(self) -> &'static str {{\n        match self {{").unwrap();
+    for f in &files {
+        let stem = f.file_stem().unwrap().to_string_lossy();
+        writeln!(code, "            {name}::{} => \"{stem}\",", pascal(&stem)).unwrap();
+    }
+    writeln!(code, "        }}\n    }}\n\n    pub fn from_name(s: &str) -> Option<{name}> {{\n        Self::ALL.iter().copied().find(|i| i.name() == s)\n    }}\n}}\n").unwrap();
 }
 
 fn main() {

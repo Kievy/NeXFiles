@@ -24,6 +24,7 @@ pub enum Location {
     Dir(PathBuf),
     Overview,
     Recents,
+    RecycleBin,
     Search { root: PathBuf, query: String },
 }
 
@@ -33,6 +34,7 @@ impl Location {
             Location::Dir(p) => crate::util::display_name(p),
             Location::Overview => "Visão geral".into(),
             Location::Recents => "Recentes".into(),
+            Location::RecycleBin => "Lixeira".into(),
             Location::Search { query, .. } => format!("Busca: “{query}”"),
         }
     }
@@ -82,6 +84,7 @@ pub enum Pending {
     Delete(Vec<PathBuf>, bool),
     EmptyRecycleBin,
     ClearRecents,
+    PurgeRecycle(Vec<crate::recycle::Item>),
     CleanTemp(Vec<PathBuf>),
 }
 
@@ -162,6 +165,8 @@ pub enum Action {
     NewFile(PathBuf),
     AddFavorite(PathBuf),
     RemoveFavorite(PathBuf),
+    /// Choose the icon of a pinned folder.
+    PinIcon(PathBuf),
     MovePin { from: usize, to: usize },
     OpenLan,
     Toast(String),
@@ -178,6 +183,16 @@ pub enum Action {
     AskEmptyRecycleBin,
     AskCleanTemp,
     AskClearRecents,
+    /// Extract an archive into `dest` (None: next to it).
+    Extract { archive: PathBuf, dest: Option<PathBuf> },
+    /// Ask for a folder, then extract there.
+    ExtractTo(PathBuf),
+    /// Zip the selection.
+    Compress,
+    /// Recycle Bin: restore the selection (or everything).
+    Restore { all: bool },
+    /// Recycle Bin: delete the selection for good (asks first).
+    AskPurge,
     /// Drop the selection from the recent items list.
     RemoveFromRecents,
     DropMove { sources: Vec<PathBuf>, dest: PathBuf, copy: bool },
@@ -271,6 +286,24 @@ pub struct App {
     /// Set by an OLE drag-out: release the pointer in egui next frame.
     pub release_pointer: bool,
     last_pointer: Pos2,
+    /// The window was minimized last frame (memory was trimmed).
+    minimized: bool,
+    /// Our Properties window.
+    pub props: Option<crate::props::Props>,
+    /// Recycle Bin listing ($R paths) and what each item was.
+    pub recycle_list: Option<DirState>,
+    pub recycle_items: HashMap<PathBuf, crate::recycle::Item>,
+    recycle_rx: Option<Receiver<Vec<crate::recycle::Item>>>,
+    /// Item count the listing was loaded at (reloads when it changes).
+    recycle_seen: u64,
+    /// Running archive jobs (progress cards).
+    pub jobs: Vec<Arc<crate::archive::Job>>,
+    /// Folder chosen in the picker for "Extrair para…".
+    pub folder_pick: Option<crate::picker::FolderPick>,
+    /// Zoom factor last set on the context.
+    applied_zoom: f32,
+    /// Pinned folder whose icon is being chosen.
+    pub icon_pick: Option<PathBuf>,
 }
 
 /// Navigation state of one file pane (a tab holds one or two).
@@ -410,6 +443,16 @@ impl App {
             lan_attention: 0,
             release_pointer: false,
             last_pointer: Pos2::ZERO,
+            minimized: false,
+            props: None,
+            recycle_list: None,
+            recycle_items: HashMap::new(),
+            recycle_rx: None,
+            recycle_seen: u64::MAX,
+            jobs: Vec::new(),
+            folder_pick: None,
+            applied_zoom: 1.0,
+            icon_pick: None,
         };
         app.fonts_key = Some((app.settings.ui_font.clone(), app.settings.mono_font.clone()));
         app.tabs.push(Tab::new(vec![Pane::new(Location::Dir(start.clone()))], 0));
@@ -511,6 +554,9 @@ impl App {
         if loc == Location::Recents {
             self.load_recents();
         }
+        if loc == Location::RecycleBin {
+            self.load_recycle();
+        }
         if loc == Location::Overview {
             self.overview.ensure_started(&self.places, self.drives.lock().unwrap().clone(), self.ctx_clone());
         }
@@ -590,6 +636,8 @@ impl App {
     pub fn open_entry(&mut self, path: PathBuf, is_dir: bool) {
         if is_dir {
             self.navigate(Location::Dir(path));
+        } else if crate::archive::is_archive(&path) {
+            self.extract(path, None);
         } else if let Err(e) = shell::open(&path) {
             self.toast(e, true);
         }
@@ -607,6 +655,7 @@ impl App {
         match self.p.loc.clone() {
             Location::Dir(d) => self.ensure_dir(&d),
             Location::Recents => self.load_recents(),
+            Location::RecycleBin => self.load_recycle(),
             Location::Overview => self.overview.ensure_started(&self.places, self.drives.lock().unwrap().clone(), self.ctx_clone()),
             Location::Search { root, query } => {
                 if self.p.search.is_none() {
@@ -828,27 +877,117 @@ impl App {
         if sources.is_empty() {
             return;
         }
+        let mut refresh: Vec<PathBuf> = sources.iter().filter_map(|s| s.parent().map(Path::to_path_buf)).collect();
+        if let Some(d) = &dest {
+            refresh.push(d.clone());
+        }
+        refresh.sort();
+        refresh.dedup();
+        let n = sources.len();
+        let what = if n == 1 { format!("“{}”", crate::util::display_name(&sources[0])) } else { format!("{n} itens") };
+        match (op, dest) {
+            (FileOp::Copy | FileOp::Move, Some(dest)) => {
+                let mv = op == FileOp::Move;
+                let to = crate::util::display_name(&dest);
+                let label = format!("{} {what} para “{to}”", if mv { "Movendo" } else { "Copiando" });
+                let job = crate::jobs::Job::with_icon(label, if mv { Icon::Scissors } else { Icon::Copy });
+                let ctx = self.ctx_clone();
+                self.spawn_job(job, refresh, move |job| crate::fileops::transfer(&sources, &dest, mv, job, &ctx));
+            }
+            (FileOp::Copy | FileOp::Move, None) => {}
+            (op, _) => {
+                let label = if op == FileOp::Recycle { format!("Movendo {what} para a Lixeira") } else { format!("Excluindo {what}") };
+                let job = crate::jobs::Job::with_icon(label, Icon::Trash2);
+                let hwnd = self.hwnd;
+                self.spawn_job(job, refresh, move |_| shell::file_operation(hwnd, op, &sources, None).map(|_| Vec::new()));
+            }
+        }
+    }
+
+    fn load_recycle(&mut self) {
+        if self.recycle_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.ctx_clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::recycle::list());
+            ctx.request_repaint();
+        });
+        if self.recycle_list.is_none() {
+            self.recycle_list = Some(DirState::loading());
+        }
+        self.recycle_rx = Some(rx);
+    }
+
+    /// Entries for the Recycle Bin view: the `$R` paths (so previews and
+    /// thumbnails work) wearing the original names.
+    fn recycle_entries(items: &[crate::recycle::Item]) -> Vec<Entry> {
+        items
+            .iter()
+            .filter_map(|it| {
+                let mut e = Entry::from_path(&it.data)?;
+                let name = it.name();
+                e.ext = if e.is_dir { String::new() } else { it.original.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default() };
+                e.kind = if e.is_dir { crate::fsmodel::Kind::Folder } else { crate::fsmodel::kind_of(&e.ext) };
+                e.lower = name.to_lowercase();
+                e.name = name;
+                e.size = it.size;
+                e.modified = it.deleted;
+                e.hidden = false;
+                Some(e)
+            })
+            .collect()
+    }
+
+    /// Run a job in the background with a progress card; on success the
+    /// returned paths are selected.
+    fn spawn_job(
+        &mut self,
+        job: Arc<crate::jobs::Job>,
+        refresh: Vec<PathBuf>,
+        work: impl FnOnce(&crate::jobs::Job) -> Result<Vec<PathBuf>, String> + Send + 'static,
+    ) {
+        self.jobs.push(job.clone());
         let tx = self.ops_tx.clone();
-        let hwnd = self.hwnd;
         let ctx = self.ctx_clone();
         self.ops_running += 1;
         std::thread::spawn(move || {
-            let mut refresh: Vec<PathBuf> = sources.iter().filter_map(|s| s.parent().map(Path::to_path_buf)).collect();
-            if let Some(d) = &dest {
-                refresh.push(d.clone());
-            }
-            refresh.sort();
-            refresh.dedup();
-            let result = shell::file_operation(hwnd, op, &sources, dest.as_deref());
-            let select = match (&dest, op) {
-                (Some(d), FileOp::Copy | FileOp::Move) => {
-                    sources.iter().filter_map(|s| s.file_name().map(|n| d.join(n))).filter(|p| p.exists()).collect()
-                }
-                _ => Vec::new(),
+            let r = work(&job);
+            job.done.store(true, Ordering::Release);
+            let (select, error) = match r {
+                Ok(p) => (p, None),
+                Err(e) if e == "Cancelado" => (vec![], None),
+                Err(e) => (vec![], Some(e)),
             };
-            let _ = tx.send(OpDone { refresh, error: result.err(), select });
+            let _ = tx.send(OpDone { refresh, error, select });
             ctx.request_repaint();
         });
+    }
+
+    pub fn extract(&mut self, archive: PathBuf, dest: Option<PathBuf>) {
+        let Some(parent) = dest.or_else(|| archive.parent().map(Path::to_path_buf)) else { return };
+        let label = format!("Extraindo “{}”", crate::util::display_name(&archive));
+        let p2 = parent.clone();
+        self.spawn_job(crate::jobs::Job::new(label), vec![parent], move |job| crate::archive::extract(&archive, &p2, job).map(|p| vec![p]));
+    }
+
+    fn compress(&mut self, sources: Vec<PathBuf>) {
+        let Some(parent) = sources.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
+        if sources.iter().any(|p| p.parent() != Some(parent.as_path())) {
+            self.toast("Selecione itens de uma mesma pasta para compactar", true);
+            return;
+        }
+        let dest = crate::archive::zip_name_for(&sources);
+        let label = format!("Compactando “{}”", crate::util::display_name(&dest));
+        self.spawn_job(crate::jobs::Job::new(label), vec![parent], move |job| crate::archive::compress(&sources, &dest, job).map(|p| vec![p]));
+    }
+
+    /// Selected Recycle Bin items.
+    fn selected_recycle(&self) -> Vec<crate::recycle::Item> {
+        let mut v: Vec<_> = self.p.sel.set.iter().filter_map(|p| self.recycle_items.get(p).cloned()).collect();
+        v.sort_by(|a, b| a.data.cmp(&b.data));
+        v
     }
 
     fn load_recents(&mut self) {
@@ -925,7 +1064,22 @@ impl App {
         self.p.sel.clear();
     }
 
+    /// Give memory back while the window is out of sight: textures, cached
+    /// folders and previews are rebuilt on demand when it comes back.
+    fn trim_memory(&mut self) {
+        self.thumbs.trim();
+        self.preview.trim();
+        let keep: HashSet<PathBuf> = self.visible_dirs.iter().cloned().collect();
+        self.dirs.retain(|k, _| keep.contains(k));
+        shell::trim_working_set();
+    }
+
     fn pump(&mut self, ctx: &egui::Context) {
+        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
+        if minimized && !self.minimized {
+            self.trim_memory();
+        }
+        self.minimized = minimized;
         let cur = self.current_dir();
         while let Ok(l) = self.lister.rx.try_recv() {
             let d = self.dirs.entry(l.path.clone()).or_insert_with(DirState::loading);
@@ -954,6 +1108,36 @@ impl App {
                 }
             }
             self.overview.stale = true;
+        }
+        if let Some(rx) = &self.recycle_rx {
+            if let Ok(items) = rx.try_recv() {
+                let mut d = DirState::loading();
+                d.set(Path::new(""), Ok(Self::recycle_entries(&items)));
+                self.recycle_items = items.into_iter().map(|i| (i.data.clone(), i)).collect();
+                let keep: HashSet<PathBuf> = self.recycle_items.keys().cloned().collect();
+                if self.p.loc == Location::RecycleBin {
+                    self.p.sel.set.retain(|p| keep.contains(p));
+                }
+                self.recycle_list = Some(d);
+                self.recycle_rx = None;
+            }
+        }
+        // Reload the Recycle Bin view when its item count changes.
+        if self.p.loc == Location::RecycleBin || self.tabs.iter().any(|t| t.panes.iter().any(|p| p.loc == Location::RecycleBin)) {
+            let n = self.recycle.lock().unwrap().1;
+            if n != self.recycle_seen && self.recycle_rx.is_none() {
+                self.recycle_seen = n;
+                self.load_recycle();
+            }
+        } else if self.recycle_list.is_some() && self.recycle_rx.is_none() {
+            // Not shown anywhere: free it.
+            self.recycle_list = None;
+            self.recycle_items.clear();
+            self.recycle_seen = u64::MAX;
+        }
+        self.jobs.retain(|j| !j.done.load(Ordering::Acquire));
+        if !self.jobs.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         if let Some(rx) = &self.recents_rx {
             if let Ok(items) = rx.try_recv() {
@@ -1088,6 +1272,9 @@ impl App {
             match a {
                 Action::Navigate(loc) => self.navigate(loc),
                 Action::Focus { dir, item } => self.focus(dir, item),
+                // Deleted items can't be opened or edited in place.
+                Action::OpenEntry(p, _) if self.p.loc == Location::RecycleBin => self.open_properties(vec![p], ctx),
+                Action::StartRename(_) | Action::Cut | Action::Paste(_) | Action::Compress if self.p.loc == Location::RecycleBin => {}
                 Action::OpenEntry(p, d) => self.open_entry(p, d),
                 Action::OpenWith(p) => {
                     if let Err(e) = shell::open_with(self.hwnd, &p) {
@@ -1095,9 +1282,9 @@ impl App {
                     }
                 }
                 Action::Properties(p) => {
-                    if let Err(e) = shell::properties(self.hwnd, &p) {
-                        self.toast(e, true);
-                    }
+                    // From a selection: describe all of it.
+                    let paths = if self.p.sel.contains(&p) && self.p.sel.set.len() > 1 { self.selected_paths() } else { vec![p] };
+                    self.open_properties(paths, ctx);
                 }
                 Action::ShowInExplorer(p) => shell::show_in_explorer(&p),
                 Action::Terminal(p) => shell::open_terminal(&p),
@@ -1121,6 +1308,7 @@ impl App {
                         self.run_op(if cut { FileOp::Move } else { FileOp::Copy }, files, Some(dest));
                     }
                 }
+                Action::Delete(_) if self.p.loc == Location::RecycleBin => self.actions.push(Action::AskPurge),
                 Action::Delete(permanent) => {
                     let paths = self.selected_paths();
                     if paths.is_empty() {
@@ -1210,7 +1398,11 @@ impl App {
                         self.settings.favorites.insert(to, p);
                     }
                 }
-                Action::RemoveFavorite(p) => self.settings.favorites.retain(|f| *f != p),
+                Action::RemoveFavorite(p) => {
+                    self.settings.favorites.retain(|f| *f != p);
+                    self.settings.pin_icons.remove(&p.display().to_string());
+                }
+                Action::PinIcon(p) => self.icon_pick = Some(p),
                 Action::Back => self.back(),
                 Action::Forward => self.forward(),
                 Action::Up => self.up(),
@@ -1222,6 +1414,9 @@ impl App {
                     }
                     if self.p.loc == Location::Recents {
                         self.load_recents();
+                    }
+                    if self.p.loc == Location::RecycleBin {
+                        self.load_recycle();
                     }
                     if self.p.loc == Location::Overview {
                         self.overview.restart(&self.places, self.drives.lock().unwrap().clone(), self.ctx_clone());
@@ -1237,7 +1432,7 @@ impl App {
                     }
                 }
                 Action::OpenSettings => self.settings_open = true,
-                Action::OpenRecycleBin => shell::open_recycle_bin(),
+                Action::OpenRecycleBin => self.navigate(Location::RecycleBin),
                 Action::AskEmptyRecycleBin => {
                     let (size, n) = shell::recycle_bin_info();
                     if n == 0 {
@@ -1291,6 +1486,50 @@ impl App {
                         self.load_recents_after(Some(Box::new(move || shell::remove_recent_items(&paths))));
                         self.toast(if n == 1 { "Removido dos recentes".to_string() } else { format!("{n} itens removidos dos recentes") }, false);
                     }
+                }
+                Action::Extract { archive, dest } => self.extract(archive, dest),
+                Action::ExtractTo(archive) => {
+                    let start = archive.parent().map(Path::to_path_buf).unwrap_or_default();
+                    self.pick_folder_for("Extrair para", "Extrair aqui", start, crate::picker::PickFor::Extract(archive));
+                }
+                Action::Compress => {
+                    let paths = self.selected_paths();
+                    self.compress(paths);
+                }
+                Action::Restore { all } => {
+                    let items: Vec<_> = if all { self.recycle_items.values().cloned().collect() } else { self.selected_recycle() };
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let n = items.len();
+                    let tx = self.ops_tx.clone();
+                    let ctx2 = ctx.clone();
+                    self.ops_running += 1;
+                    self.p.sel.clear();
+                    std::thread::spawn(move || {
+                        let r = crate::recycle::restore(&items);
+                        let mut refresh: Vec<PathBuf> = items.iter().filter_map(|i| i.original.parent().map(Path::to_path_buf)).collect();
+                        refresh.sort();
+                        refresh.dedup();
+                        let _ = tx.send(OpDone { refresh, error: r.err(), select: vec![] });
+                        ctx2.request_repaint();
+                    });
+                    self.toast(if n == 1 { "Item restaurado".to_string() } else { format!("{n} itens restaurados") }, false);
+                    self.recycle_seen = u64::MAX;
+                }
+                Action::AskPurge => {
+                    let items = self.selected_recycle();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let name = if items.len() == 1 { format!("“{}”", items[0].name()) } else { format!("{} itens", items.len()) };
+                    self.confirm = Some(Confirm {
+                        title: format!("Excluir {name} permanentemente?"),
+                        body: "Esta ação não pode ser desfeita.".into(),
+                        ok: "Excluir".into(),
+                        danger: true,
+                        action: Pending::PurgeRecycle(items),
+                    });
                 }
                 Action::DropMove { sources, dest, copy } => {
                     let sources: Vec<PathBuf> =
@@ -1376,6 +1615,7 @@ impl App {
                 self.run_op(if permanent { FileOp::DeletePermanently } else { FileOp::Recycle }, paths, None)
             }
             Pending::EmptyRecycleBin => {
+                self.recycle_seen = u64::MAX;
                 let hwnd = self.hwnd;
                 let tx = self.ops_tx.clone();
                 let ctx = self.ctx_clone();
@@ -1387,6 +1627,18 @@ impl App {
                 });
             }
             Pending::CleanTemp(items) => self.run_op(FileOp::Recycle, items, None),
+            Pending::PurgeRecycle(items) => {
+                let tx = self.ops_tx.clone();
+                let ctx = self.ctx_clone();
+                self.ops_running += 1;
+                self.p.sel.clear();
+                std::thread::spawn(move || {
+                    let r = crate::recycle::purge(&items);
+                    let _ = tx.send(OpDone { refresh: vec![], error: r.err(), select: vec![] });
+                    ctx.request_repaint();
+                });
+                self.recycle_seen = u64::MAX;
+            }
             Pending::ClearRecents => {
                 if let Some(r) = &mut self.recents {
                     r.set(Path::new(""), Ok(Vec::new()));
@@ -1402,7 +1654,7 @@ impl App {
     // Keyboard
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if self.settings_open || self.confirm.is_some() {
+        if self.settings_open || self.confirm.is_some() || self.props.is_some() || self.folder_pick.is_some() || self.icon_pick.is_some() {
             return;
         }
         let editing = ctx.egui_wants_keyboard_input();
@@ -1483,6 +1735,14 @@ impl App {
             (Key::ArrowRight, false, false, true) => return push(self, Action::Forward),
             (Key::ArrowUp, false, false, true) => return push(self, Action::Up),
             (Key::F5, ..) => return push(self, Action::Refresh),
+            (Key::Enter, false, false, true) if !editing => {
+                let sel = self.selected_paths();
+                let target = sel.first().cloned().or_else(|| self.current_dir());
+                if let Some(p) = target {
+                    return push(self, Action::Properties(p));
+                }
+                return;
+            }
             _ => {}
         }
         if editing {
@@ -1561,6 +1821,13 @@ impl App {
                 let key = self.order_key(false);
                 match &mut self.p.search {
                     Some(s) => (s.results.entries.clone(), s.results.ordered(&key)),
+                    None => return Vec::new(),
+                }
+            }
+            Location::RecycleBin => {
+                let key = self.order_key(false);
+                match &mut self.recycle_list {
+                    Some(r) => (r.entries.clone(), r.ordered(&key)),
                     None => return Vec::new(),
                 }
             }
@@ -1675,6 +1942,19 @@ impl App {
             crate::fonts::apply(ctx, &fk.0, &fk.1);
             self.preview.invalidate_layout();
             self.fonts_key = Some(fk);
+        }
+        // Interface scale: the setting drives the zoom; Ctrl+= / Ctrl+- / Ctrl+0
+        // (egui's keyboard zoom) write back into the setting.
+        let want = self.settings.ui_scale.clamp(0.5, 2.5);
+        if (want - self.applied_zoom).abs() > 1e-3 {
+            ctx.set_zoom_factor(want);
+            self.applied_zoom = want;
+        } else {
+            let z = ctx.zoom_factor();
+            if (z - self.applied_zoom).abs() > 1e-3 {
+                self.settings.ui_scale = z.clamp(0.5, 2.5);
+                self.applied_zoom = z;
+            }
         }
         let bk = (self.settings.backdrop, self.pal.dark);
         if self.backdrop_key != Some(bk) && self.hwnd != Hwnd::default() {
@@ -1808,6 +2088,8 @@ impl App {
             }
             if widgets::window_button(ui, &pal, WinButton::Minimize).clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                self.trim_memory();
+                self.minimized = true;
             }
             ui.add_space(sp::S1);
             let (sr, _) = ui.allocate_exact_size(vec2(1.0, sp::S3), Sense::hover());
@@ -2025,6 +2307,16 @@ impl App {
             }
         }
 
+        if self.props.is_some() {
+            self.properties_window(ctx);
+        }
+        if self.folder_pick.is_some() {
+            self.folder_picker(ctx);
+        }
+        if self.icon_pick.is_some() {
+            self.icon_picker(ctx);
+        }
+        self.job_cards(ctx);
         if self.settings_open {
             crate::settings_ui::show(self, ctx);
         }
@@ -2234,6 +2526,181 @@ fn search_worker(root: PathBuf, query: String, cancel: Arc<AtomicBool>, tx: Send
     ctx.request_repaint();
 }
 
+impl App {
+    /// Progress cards for archive jobs (bottom-right, with cancel).
+    fn job_cards(&mut self, ctx: &egui::Context) {
+        if self.jobs.is_empty() {
+            return;
+        }
+        let (pal, ty) = (self.pal.clone(), self.ty);
+        let area = self.content_rect;
+        let mut y = area.max.y - sp::STATUS_H - sp::S1;
+        let mut asking: Option<(Arc<crate::jobs::Job>, crate::jobs::Conflict)> = None;
+        for (i, job) in self.jobs.iter().enumerate() {
+            if let Some(q) = job.question() {
+                asking.get_or_insert((job.clone(), q));
+            }
+            // Quick jobs finish before a card would just flash.
+            if job.started.elapsed() < Duration::from_millis(350) {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                continue;
+            }
+            let resp = egui::Area::new(Id::unique(("job", i)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos2(area.max.x - sp::S2, y))
+                .pivot(Align2::RIGHT_BOTTOM)
+                .show(ctx, |ui| {
+                    egui::Frame::new()
+                        .fill(pal.elevated)
+                        .stroke(Stroke::new(1.0, pal.elevated_border))
+                        .corner_radius(cr(sp::R_LG))
+                        .inner_margin(egui::Margin::same(sp::S2 as i8))
+                        .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: pal.shadow })
+                        .show(ui, |ui| {
+                            ui.set_width(340.0);
+                            ui.spacing_mut().item_spacing = vec2(sp::S1, sp::S1);
+                            let p = job.progress.load(Ordering::Relaxed);
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(sp::ICON), Sense::hover());
+                                icons::paint(ui.painter(), job.icon, r, pal.accent);
+                                let pct = if p == crate::jobs::UNKNOWN { String::new() } else { format!("  {}%", p / 10) };
+                                let w = ui.available_width() - sp::S3;
+                                let (tr, _) = ui.allocate_exact_size(vec2(w, sp::S2), Sense::hover());
+                                widgets::text_left(ui.painter(), tr.left_center(), &format!("{}{pct}", job.label), ty.body(), pal.text, w);
+                                if widgets::icon_button(ui, &pal, Icon::X, "Cancelar", false).clicked() {
+                                    job.abort();
+                                }
+                            });
+                            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+                            if p == crate::jobs::UNKNOWN {
+                                // Indeterminate: a sliding segment.
+                                ui.painter().rect_filled(bar, cr(2), pal.track);
+                                let t = (ui.input(|i| i.time) * 0.8).fract() as f32;
+                                let seg = bar.width() * 0.3;
+                                let x = bar.min.x - seg + (bar.width() + seg) * t;
+                                let r = egui::Rect::from_x_y_ranges(x.max(bar.min.x)..=(x + seg).min(bar.max.x), bar.y_range());
+                                ui.painter().rect_filled(r, cr(2), pal.accent);
+                            } else {
+                                widgets::usage_bar(ui.painter(), bar, p as f32 / 1000.0, &pal, false);
+                            }
+                            // Copy/move details: item, counts, speed, time left.
+                            let current = job.current.lock().unwrap().clone();
+                            let (bd, bt) = (job.bytes_done.load(Ordering::Relaxed), job.bytes_total.load(Ordering::Relaxed));
+                            let (id, it) = (job.items_done.load(Ordering::Relaxed), job.items_total.load(Ordering::Relaxed));
+                            let w = ui.available_width();
+                            if !current.is_empty() {
+                                let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+                                widgets::text_left(ui.painter(), r.left_center(), &current, ty.small(), pal.text_2, w);
+                            }
+                            if it > 0 {
+                                let secs = job.started.elapsed().as_secs_f64().max(0.001);
+                                let speed = bd as f64 / secs;
+                                let mut line = format!(
+                                    "{} de {} · {} de {}",
+                                    crate::util::group_digits(id.min(it) as usize),
+                                    crate::util::group_digits(it as usize),
+                                    crate::util::format_size(bd),
+                                    crate::util::format_size(bt)
+                                );
+                                if secs > 1.0 && speed > 0.0 {
+                                    line.push_str(&format!(" · {}/s", crate::util::format_size(speed as u64)));
+                                    let left = (bt.saturating_sub(bd)) as f64 / speed;
+                                    if left >= 1.0 {
+                                        line.push_str(&format!(" · {}", eta(left)));
+                                    }
+                                }
+                                let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+                                widgets::text_left(ui.painter(), r.left_center(), &line, ty.small(), pal.text_3, w);
+                            }
+                        });
+                });
+            y = resp.response.rect.min.y - sp::S1;
+        }
+        if let Some((job, q)) = asking {
+            self.conflict_dialog(ctx, &job, &q);
+        }
+    }
+
+    /// "Replace or skip?" for a running copy/move.
+    fn conflict_dialog(&mut self, ctx: &egui::Context, job: &crate::jobs::Job, q: &crate::jobs::Conflict) {
+        use crate::jobs::Choice;
+        let (pal, ty) = (self.pal.clone(), self.ty);
+        let all_id = Id::unique("conflict-all");
+        let mut all = ctx.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+        let mut pick: Option<Choice> = None;
+        let mut cancel = false;
+        let modal = egui::Modal::new(Id::unique("nx-conflict"))
+            .backdrop_color(Color32::from_black_alpha(if pal.dark { 110 } else { 60 }))
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.elevated)
+                    .corner_radius(cr(sp::R_XL))
+                    .inner_margin(sp::S3 as i8)
+                    .stroke(Stroke::new(1.0, pal.elevated_border)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing = vec2(sp::S1, sp::S1);
+                ui.label(egui::RichText::new("Já existe um item com este nome").font(ty.title()).color(pal.text));
+                ui.label(
+                    egui::RichText::new(format!("“{}” já está em “{}”.", q.name, crate::util::display_name(&q.dest_dir)))
+                        .font(ty.body())
+                        .color(pal.text_2),
+                );
+                ui.add_space(sp::HALF);
+                let side = |ui: &mut Ui, title: &str, s: &crate::jobs::Side| {
+                    egui::Frame::new().fill(pal.input_bg).corner_radius(cr(sp::R_MD)).inner_margin(sp::S1 as i8 + 2).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(egui::RichText::new(title).font(ty.body_strong()).color(pal.text));
+                        let when = s.modified.map(crate::util::format_date_long).unwrap_or_default();
+                        ui.label(egui::RichText::new(format!("{} · modificado em {when}", crate::util::format_size(s.size))).font(ty.small()).color(pal.text_2));
+                    });
+                };
+                side(ui, "Item que está chegando", &q.source);
+                side(ui, "Item que já existe", &q.existing);
+                ui.add_space(sp::HALF);
+                crate::props::checkbox(ui, &pal, ty, "Fazer isso para todos os conflitos", &mut all);
+                ui.add_space(sp::S1);
+                ui.horizontal(|ui| {
+                    if widgets::button(ui, &pal, ty, "Cancelar", false, false).clicked() {
+                        cancel = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(ui, &pal, ty, "Substituir", true, false).clicked() {
+                            pick = Some(Choice::Replace);
+                        }
+                        if widgets::button(ui, &pal, ty, "Manter ambos", false, false).clicked() {
+                            pick = Some(Choice::KeepBoth);
+                        }
+                        if widgets::button(ui, &pal, ty, "Ignorar", false, false).clicked() {
+                            pick = Some(Choice::Skip);
+                        }
+                    });
+                });
+            });
+        ctx.data_mut(|d| d.insert_temp(all_id, all));
+        if let Some(c) = pick {
+            job.answer(c, all);
+            ctx.data_mut(|d| d.remove::<bool>(all_id));
+        } else if cancel || modal.should_close() {
+            job.abort();
+            ctx.data_mut(|d| d.remove::<bool>(all_id));
+        }
+    }
+}
+
+/// "~2 min restantes".
+fn eta(secs: f64) -> String {
+    let s = secs.round() as u64;
+    if s < 60 {
+        format!("{s} s restantes")
+    } else if s < 3600 {
+        format!("{} min restantes", s.div_ceil(60))
+    } else {
+        format!("{} h {} min restantes", s / 3600, (s % 3600) / 60)
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -2243,6 +2710,7 @@ impl eframe::App for App {
 
         let full = ctx.content_rect();
         ui.painter().rect_filled(full, 0, pal.window_bg);
+        crate::fx::paint(ui.painter(), full, egui::CornerRadius::ZERO, &self.settings, &pal);
 
         let sidebar_shown = self.settings.show_sidebar && full.width() > 560.0;
         let sw = if sidebar_shown { self.settings.sidebar_width.clamp(184.0, 360.0) } else { 0.0 };

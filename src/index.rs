@@ -16,7 +16,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const NONE: u32 = u32::MAX;
 const MAX_AGE: Duration = Duration::from_secs(30 * 60);
@@ -144,65 +144,119 @@ pub struct Status {
     pub built: Option<SystemTime>,
 }
 
+/// What we know about the cached index without loading it.
+#[derive(Clone)]
+struct Meta {
+    roots: Vec<PathBuf>,
+    built: SystemTime,
+    count: usize,
+}
+
 struct Shared {
+    /// The loaded snapshot. Only kept in memory while searches use it.
     snap: RwLock<Option<Arc<Snapshot>>>,
+    /// Serialises loads from disk.
+    load_lock: Mutex<()>,
+    meta: Mutex<Option<Meta>>,
+    last_use: Mutex<Instant>,
     building: AtomicBool,
     scanned: AtomicUsize,
     cancel: AtomicBool,
-    loaded: AtomicBool,
+    /// The cache file's header has been read (or found missing).
+    probed: AtomicBool,
 }
+
+impl Shared {
+    fn touch(&self) {
+        *self.last_use.lock().unwrap() = Instant::now();
+    }
+
+    fn idle(&self) -> Duration {
+        self.last_use.lock().unwrap().elapsed()
+    }
+
+    /// The snapshot, loading it from disk on first use. Blocking.
+    fn get_or_load(&self) -> Option<Arc<Snapshot>> {
+        self.touch();
+        if let Some(s) = self.snap.read().unwrap().clone() {
+            return Some(s);
+        }
+        let _guard = self.load_lock.lock().unwrap();
+        if let Some(s) = self.snap.read().unwrap().clone() {
+            return Some(s);
+        }
+        let snap = Arc::new(load()?);
+        *self.snap.write().unwrap() = Some(snap.clone());
+        Some(snap)
+    }
+}
+
+/// Snapshots are dropped after this long without a search.
+const IDLE_UNLOAD: Duration = Duration::from_secs(3 * 60);
 
 pub struct Index {
     shared: Arc<Shared>,
     ctx: egui::Context,
     roots: Vec<PathBuf>,
     enabled: bool,
-    last_check: std::time::Instant,
+    last_check: Instant,
 }
 
 impl Index {
     pub fn new(ctx: egui::Context) -> Self {
         let shared = Arc::new(Shared {
             snap: RwLock::new(None),
+            load_lock: Mutex::new(()),
+            meta: Mutex::new(None),
+            // "Long ago": nothing is kept loaded until a search needs it.
+            last_use: Mutex::new(Instant::now() - IDLE_UNLOAD * 2),
             building: AtomicBool::new(false),
             scanned: AtomicUsize::new(0),
             cancel: AtomicBool::new(false),
-            loaded: AtomicBool::new(false),
+            probed: AtomicBool::new(false),
         });
         let s2 = shared.clone();
         let c2 = ctx.clone();
         std::thread::Builder::new()
-            .name("index-load".into())
+            .name("index-probe".into())
             .spawn(move || {
-                if let Some(snap) = load() {
-                    *s2.snap.write().unwrap() = Some(Arc::new(snap));
-                }
-                s2.loaded.store(true, Ordering::Release);
+                *s2.meta.lock().unwrap() = read_meta();
+                s2.probed.store(true, Ordering::Release);
                 c2.request_repaint();
             })
             .ok();
-        Self { shared, ctx, roots: Vec::new(), enabled: false, last_check: std::time::Instant::now() - Duration::from_secs(3600) }
+        Self { shared, ctx, roots: Vec::new(), enabled: false, last_check: Instant::now() - Duration::from_secs(3600) }
     }
 
-    /// Called every frame; (re)builds when roots change or the index is stale.
+    /// Called every frame; (re)builds when roots change or the index is stale,
+    /// and unloads it when no search has used it for a while.
     pub fn configure(&mut self, enabled: bool, roots: Vec<PathBuf>) {
         let changed = enabled != self.enabled || roots != self.roots;
         self.enabled = enabled;
         if changed {
             self.roots = roots;
         }
-        if !enabled || !self.shared.loaded.load(Ordering::Acquire) {
+        if !self.shared.probed.load(Ordering::Acquire) {
             return;
         }
-        if !changed && self.last_check.elapsed() < Duration::from_secs(60) {
+        if !changed && self.last_check.elapsed() < Duration::from_secs(30) {
             return;
         }
-        self.last_check = std::time::Instant::now();
-        let needs = match self.snapshot() {
+        self.last_check = Instant::now();
+        let idle = self.shared.idle();
+        if (!enabled || idle > IDLE_UNLOAD) && !self.shared.building.load(Ordering::Relaxed) {
+            // Freeing the arenas returns the memory to the OS right away.
+            self.shared.snap.write().unwrap().take();
+        }
+        if !enabled {
+            return;
+        }
+        let needs = match self.shared.meta.lock().unwrap().as_ref() {
             None => true,
-            Some(s) => {
-                let same_roots = s.roots.iter().map(|r| &r.0).eq(self.roots.iter());
-                !same_roots || s.built.elapsed().map(|a| a > MAX_AGE).unwrap_or(true)
+            Some(m) => {
+                let stale = m.built.elapsed().map(|a| a > MAX_AGE).unwrap_or(true);
+                // Refresh a stale index only while searches are being used.
+                m.roots != self.roots || (stale && idle < IDLE_UNLOAD)
             }
         };
         if needs {
@@ -223,10 +277,12 @@ impl Index {
         std::thread::Builder::new()
             .name("index-build".into())
             .spawn(move || {
-                let snap = build(&roots, &shared);
-                if let Some(snap) = snap {
+                if let Some(snap) = build(&roots, &shared) {
                     save(&snap);
-                    *shared.snap.write().unwrap() = Some(Arc::new(snap));
+                    *shared.meta.lock().unwrap() = Some(Meta { roots: roots.clone(), built: snap.built, count: snap.len() });
+                    // Keep it only if a search is likely to use it soon.
+                    let keep = shared.idle() < IDLE_UNLOAD;
+                    *shared.snap.write().unwrap() = if keep { Some(Arc::new(snap)) } else { None };
                 }
                 shared.building.store(false, Ordering::Release);
                 ctx.request_repaint();
@@ -234,23 +290,19 @@ impl Index {
             .ok();
     }
 
-    pub fn snapshot(&self) -> Option<Arc<Snapshot>> {
-        self.shared.snap.read().unwrap().clone()
-    }
-
     pub fn status(&self) -> Status {
-        let snap = self.snapshot();
+        let meta = self.shared.meta.lock().unwrap().clone();
         Status {
             building: self.shared.building.load(Ordering::Relaxed),
             scanned: self.shared.scanned.load(Ordering::Relaxed),
-            count: snap.as_ref().map(|s| s.len()).unwrap_or(0),
-            built: snap.as_ref().map(|s| s.built),
+            count: meta.as_ref().map(|m| m.count).unwrap_or(0),
+            built: meta.as_ref().map(|m| m.built),
         }
     }
 
     /// A cheap handle the search thread can query after this frame.
     pub fn handle(&self) -> IndexHandle {
-        IndexHandle { snap: if self.enabled { self.snapshot() } else { None } }
+        IndexHandle { shared: self.enabled.then(|| self.shared.clone()) }
     }
 }
 
@@ -260,14 +312,14 @@ impl Drop for Index {
     }
 }
 
-/// Snapshot handle for background searches.
+/// Index access for background searches (loads the snapshot on demand).
 pub struct IndexHandle {
-    snap: Option<Arc<Snapshot>>,
+    shared: Option<Arc<Shared>>,
 }
 
 impl IndexHandle {
     pub fn query(&self, dir: &Path, query: &str, limit: usize) -> Option<Vec<PathBuf>> {
-        let snap = self.snap.as_ref()?;
+        let snap = self.shared.as_ref()?.get_or_load()?;
         let node = snap.find(dir)?;
         let terms: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
         Some(snap.query(node, &terms, limit))
@@ -434,63 +486,107 @@ fn cache_path() -> Option<PathBuf> {
 }
 
 fn save(s: &Snapshot) {
+    use std::io::Write;
     let Some(path) = cache_path() else { return };
     let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let mut b: Vec<u8> = Vec::with_capacity(s.names.len() + s.lower.len() + s.nodes.len() * 25 + 64);
-    b.extend_from_slice(MAGIC);
-    let secs = s.built.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    b.extend_from_slice(&secs.to_le_bytes());
-    b.extend_from_slice(&(s.roots.len() as u32).to_le_bytes());
-    for (r, i) in &s.roots {
-        let rs = r.to_string_lossy();
-        b.extend_from_slice(&(rs.len() as u32).to_le_bytes());
-        b.extend_from_slice(rs.as_bytes());
-        b.extend_from_slice(&i.to_le_bytes());
-    }
-    for arena in [&s.names, &s.lower] {
-        b.extend_from_slice(&(arena.len() as u64).to_le_bytes());
-        b.extend_from_slice(arena.as_bytes());
-    }
-    b.extend_from_slice(&(s.nodes.len() as u32).to_le_bytes());
-    for n in &s.nodes {
-        for v in [n.name, n.name_len, n.lower, n.lower_len, n.parent, n.end] {
-            b.extend_from_slice(&v.to_le_bytes());
-        }
-        b.push(n.is_dir as u8);
-    }
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, &b).is_ok() {
+    // Streamed: no second copy of the whole index in memory.
+    let write = || -> std::io::Result<()> {
+        let mut w = std::io::BufWriter::with_capacity(1 << 16, std::fs::File::create(&tmp)?);
+        w.write_all(MAGIC)?;
+        let secs = s.built.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        w.write_all(&secs.to_le_bytes())?;
+        w.write_all(&(s.roots.len() as u32).to_le_bytes())?;
+        for (r, i) in &s.roots {
+            let rs = r.to_string_lossy();
+            w.write_all(&(rs.len() as u32).to_le_bytes())?;
+            w.write_all(rs.as_bytes())?;
+            w.write_all(&i.to_le_bytes())?;
+        }
+        for arena in [&s.names, &s.lower] {
+            w.write_all(&(arena.len() as u64).to_le_bytes())?;
+            w.write_all(arena.as_bytes())?;
+        }
+        w.write_all(&(s.nodes.len() as u32).to_le_bytes())?;
+        for n in &s.nodes {
+            for v in [n.name, n.name_len, n.lower, n.lower_len, n.parent, n.end] {
+                w.write_all(&v.to_le_bytes())?;
+            }
+            w.write_all(&[n.is_dir as u8])?;
+        }
+        w.flush()
+    };
+    if write().is_ok() {
         let _ = std::fs::rename(&tmp, &path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
-fn load() -> Option<Snapshot> {
-    let b = std::fs::read(cache_path()?).ok()?;
-    let mut r = Reader { b: &b, at: 0 };
-    if r.take(8)? != MAGIC {
+/// Reads up to the arenas: magic, build time and roots.
+fn read_header(r: &mut impl std::io::Read) -> Option<(SystemTime, Vec<(PathBuf, u32)>)> {
+    if take(r, 8)? != MAGIC {
         return None;
     }
-    let built = UNIX_EPOCH + Duration::from_secs(r.u64()?);
-    let nroots = r.u32()? as usize;
+    let built = UNIX_EPOCH + Duration::from_secs(read_u64(r)?);
+    let nroots = read_u32(r)? as usize;
+    if nroots > 1024 {
+        return None;
+    }
     let mut roots = Vec::with_capacity(nroots);
     for _ in 0..nroots {
-        let len = r.u32()? as usize;
-        let s = std::str::from_utf8(r.take(len)?).ok()?.to_string();
-        roots.push((PathBuf::from(s), r.u32()?));
+        let len = read_u32(r)? as usize;
+        let s = String::from_utf8(take(r, len.min(1 << 16))?).ok()?;
+        roots.push((PathBuf::from(s), read_u32(r)?));
     }
-    let names = r.string()?;
-    let lower = r.string()?;
-    let n = r.u32()? as usize;
+    Some((built, roots))
+}
+
+/// Header + node count, without reading the names (cheap).
+fn read_meta() -> Option<Meta> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::io::BufReader::new(std::fs::File::open(cache_path()?).ok()?);
+    let (built, roots) = read_header(&mut f)?;
+    for _ in 0..2 {
+        let len = read_u64(&mut f)?;
+        f.seek(SeekFrom::Current(i64::try_from(len).ok()?)).ok()?;
+    }
+    let count = read_u32(&mut f)? as usize;
+    Some(Meta { roots: roots.into_iter().map(|r| r.0).collect(), built, count })
+}
+
+fn load() -> Option<Snapshot> {
+    let file = std::fs::File::open(cache_path()?).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut r = std::io::BufReader::with_capacity(1 << 16, file);
+    let (built, roots) = read_header(&mut r)?;
+    let arena = |r: &mut std::io::BufReader<std::fs::File>| -> Option<String> {
+        let len = read_u64(r)?;
+        if len > file_len {
+            return None;
+        }
+        String::from_utf8(take(r, len as usize)?).ok()
+    };
+    let names = arena(&mut r)?;
+    let lower = arena(&mut r)?;
+    let n = read_u32(&mut r)? as usize;
+    if n as u64 * 25 > file_len {
+        return None;
+    }
     let mut nodes = Vec::with_capacity(n);
+    let mut rec = [0u8; 25];
     for _ in 0..n {
-        let node = Node { name: r.u32()?, name_len: r.u32()?, lower: r.u32()?, lower_len: r.u32()?, parent: r.u32()?, end: r.u32()?, is_dir: r.take(1)?[0] != 0 };
+        std::io::Read::read_exact(&mut r, &mut rec).ok()?;
+        let u = |i: usize| u32::from_le_bytes(rec[i * 4..i * 4 + 4].try_into().unwrap());
+        let node = Node { name: u(0), name_len: u(1), lower: u(2), lower_len: u(3), parent: u(4), end: u(5), is_dir: rec[24] != 0 };
         // Bounds + char-boundary checks so a corrupt file can't panic later.
-        let ok = (node.name + node.name_len) as usize <= names.len()
-            && (node.lower + node.lower_len) as usize <= lower.len()
+        let (ne, le) = (node.name as u64 + node.name_len as u64, node.lower as u64 + node.lower_len as u64);
+        let ok = ne <= names.len() as u64
+            && le <= lower.len() as u64
             && names.is_char_boundary(node.name as usize)
-            && names.is_char_boundary((node.name + node.name_len) as usize)
+            && names.is_char_boundary(ne as usize)
             && lower.is_char_boundary(node.lower as usize)
-            && lower.is_char_boundary((node.lower + node.lower_len) as usize)
+            && lower.is_char_boundary(le as usize)
             && (node.end as usize) <= n
             && (node.parent == NONE || (node.parent as usize) < n);
         if !ok {
@@ -504,25 +600,20 @@ fn load() -> Option<Snapshot> {
     Some(Snapshot { roots, names, lower, nodes, built })
 }
 
-struct Reader<'a> {
-    b: &'a [u8],
-    at: usize,
+fn take(r: &mut impl std::io::Read, n: usize) -> Option<Vec<u8>> {
+    let mut v = vec![0u8; n];
+    r.read_exact(&mut v).ok()?;
+    Some(v)
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let s = self.b.get(self.at..self.at.checked_add(n)?)?;
-        self.at += n;
-        Some(s)
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-    fn string(&mut self) -> Option<String> {
-        let len = usize::try_from(self.u64()?).ok()?;
-        String::from_utf8(self.take(len)?.to_vec()).ok()
-    }
+fn read_u32(r: &mut impl std::io::Read) -> Option<u32> {
+    let mut b = [0u8; 4];
+    r.read_exact(&mut b).ok()?;
+    Some(u32::from_le_bytes(b))
+}
+
+fn read_u64(r: &mut impl std::io::Read) -> Option<u64> {
+    let mut b = [0u8; 8];
+    r.read_exact(&mut b).ok()?;
+    Some(u64::from_le_bytes(b))
 }

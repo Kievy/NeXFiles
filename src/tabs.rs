@@ -81,6 +81,7 @@ impl App {
                 Location::Dir(_) => (Icon::FolderFilled, pal.folder),
                 Location::Overview => (Icon::ChartSquare, pal.text_2),
                 Location::Recents => (Icon::Clock, pal.text_2),
+                Location::RecycleBin => (Icon::Trash2, pal.text_2),
                 Location::Search { .. } => (Icon::SearchNormal, pal.text_2),
             };
             let ir = Rect::from_min_size(pos2(r.min.x + sp::S1 + sp::HALF, r.center().y - 8.0), vec2(sp::ICON, sp::ICON));

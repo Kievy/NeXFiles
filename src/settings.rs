@@ -154,6 +154,8 @@ pub struct Settings {
     // Behaviour
     pub confirm_delete: bool,
     pub favorites: Vec<PathBuf>,
+    /// Icon chosen for a pinned folder (path -> icon name).
+    pub pin_icons: std::collections::BTreeMap<String, String>,
     /// Reopen the previous session's tabs at start-up.
     pub restore_tabs: bool,
     /// Tabs open at exit (folder of each pane).
@@ -167,6 +169,16 @@ pub struct Settings {
 
     /// Folder icons take the accent colour.
     pub folder_accent: bool,
+    /// Interface zoom (1.0 = 100%).
+    pub ui_scale: f32,
+    /// Film grain over the surfaces, 0..1.
+    pub noise: f32,
+    /// Accent gradient fading from the top of the window, 0..1.
+    pub gradient: f32,
+    /// Ordered (Bayer) dither fading from the top of the window, 0..1.
+    pub dither: f32,
+    /// Size of a dither dot in physical pixels.
+    pub dither_px: u8,
 
     // Local network transfer
     /// Folder received files are saved to (Downloads when unset).
@@ -215,12 +227,18 @@ impl Default for Settings {
             grid_thumbnails: true,
             confirm_delete: true,
             favorites: Vec::new(),
+            pin_icons: Default::default(),
             restore_tabs: true,
             session: Vec::new(),
             session_active: 0,
             index_enabled: true,
             index_all_drives: false,
             folder_accent: true,
+            ui_scale: 1.0,
+            noise: 0.0,
+            gradient: 0.0,
+            dither: 0.0,
+            dither_px: 2,
             lan_dest: None,
             lan_autostart: false,
             window_size: [1184.0, 720.0],

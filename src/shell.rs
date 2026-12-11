@@ -24,7 +24,7 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Shell::{
     DROPFILES, DragQueryFileW, FO_COPY, FO_DELETE, FO_MOVE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR,
-    FOF_RENAMEONCOLLISION, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
     FOLDERID_Profile, FOLDERID_Videos, HDROP, IShellLinkW, KF_FLAG_DEFAULT, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
     SHAddToRecentDocs, SHEmptyRecycleBinW, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SHQUERYRBINFO, SHQueryRecycleBinW,
     ShellExecuteExW, ShellExecuteW, ShellLink,
@@ -199,11 +199,13 @@ pub fn file_operation(hwnd: Hwnd, op: FileOp, sources: &[PathBuf], dest: Option<
         }
         FileOp::Move => FO_MOVE,
         FileOp::Recycle => {
-            flags |= FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0;
+            // Progress is our own card; Windows still warns if an item is
+            // too big for the Recycle Bin (it would be deleted for good).
+            flags |= FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0 | FOF_WANTNUKEWARNING.0;
             FO_DELETE
         }
         FileOp::DeletePermanently => {
-            flags |= FOF_NOCONFIRMATION.0;
+            flags |= FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0;
             FO_DELETE
         }
     };
@@ -217,7 +219,11 @@ pub fn file_operation(hwnd: Hwnd, op: FileOp, sources: &[PathBuf], dest: Option<
     };
     let r = unsafe { SHFileOperationW(&mut s) };
     if r != 0 && !s.fAnyOperationsAborted.as_bool() {
-        return Err(format!("A operação falhou (código 0x{r:X})"));
+        return Err(match r {
+            0x20 | 0x05 => "Um item está em uso ou sem permissão; nada foi excluído".to_string(),
+            0x7C | 0x02 | 0x402 => "Um item não foi encontrado".to_string(),
+            _ => format!("A operação falhou (código 0x{r:X})"),
+        });
     }
     Ok(s.fAnyOperationsAborted.as_bool())
 }
@@ -492,6 +498,14 @@ pub fn empty_recycle_bin(hwnd: Hwnd) -> Result<(), String> {
     unsafe { SHEmptyRecycleBinW(Some(hwnd.get()), PCWSTR::null(), 0x1) }.map_err(|e| e.message())
 }
 
+/// Let Windows page out what we aren't using (called when minimized).
+pub fn trim_working_set() {
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Recent items (%APPDATA%\Microsoft\Windows\Recent\*.lnk)
 
@@ -554,4 +568,106 @@ pub fn recent_items(limit: usize) -> Vec<PathBuf> {
         .filter(|p| p.exists() && seen.insert(p.clone()))
         .take(limit)
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Attributes, volumes, associations, folder picker, user SID
+
+const ATTR_READONLY: u32 = 0x1;
+const ATTR_HIDDEN: u32 = 0x2;
+
+fn attrs(path: &Path) -> Option<u32> {
+    use windows::Win32::Storage::FileSystem::GetFileAttributesW;
+    let w = wide(path);
+    let a = unsafe { GetFileAttributesW(PCWSTR(w.as_ptr())) };
+    (a != u32::MAX).then_some(a)
+}
+
+fn set_attr_bit(path: &Path, bit: u32, on: bool) -> Result<(), String> {
+    use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+    let a = attrs(path).ok_or("Item não encontrado")?;
+    let new = if on { a | bit } else { a & !bit };
+    if new == a {
+        return Ok(());
+    }
+    let w = wide(path);
+    unsafe { SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(new)) }.map_err(|e| e.message())
+}
+
+pub fn is_readonly(path: &Path) -> bool {
+    attrs(path).is_some_and(|a| a & ATTR_READONLY != 0)
+}
+
+pub fn is_hidden(path: &Path) -> bool {
+    attrs(path).is_some_and(|a| a & ATTR_HIDDEN != 0)
+}
+
+pub fn set_readonly(path: &Path, on: bool) -> Result<(), String> {
+    set_attr_bit(path, ATTR_READONLY, on)
+}
+
+pub fn set_hidden(path: &Path, on: bool) -> bool {
+    set_attr_bit(path, ATTR_HIDDEN, on).is_ok()
+}
+
+/// Allocation unit of the volume holding `path` (for "size on disk").
+pub fn cluster_size(path: &Path) -> u64 {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceW;
+    let root: PathBuf = path.components().take(2).collect();
+    let w = wide(&root);
+    let (mut spc, mut bps) = (0u32, 0u32);
+    match unsafe { GetDiskFreeSpaceW(PCWSTR(w.as_ptr()), Some(&mut spc), Some(&mut bps), None, None) } {
+        Ok(()) if spc > 0 && bps > 0 => spc as u64 * bps as u64,
+        _ => 4096,
+    }
+}
+
+/// File system name ("NTFS", "exFAT"…) of a volume root.
+pub fn filesystem(root: &Path) -> Option<String> {
+    let w = wide(root);
+    let mut fs = [0u16; 64];
+    unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, None, Some(&mut fs)) }.ok()?;
+    Some(String::from_utf16_lossy(&fs[..fs.iter().position(|&c| c == 0).unwrap_or(0)]))
+}
+
+/// Friendly name of the app that opens files with this extension.
+pub fn opens_with(ext: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    if ext.is_empty() {
+        return None;
+    }
+    let assoc = wide(format!(".{ext}"));
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    let hr = unsafe {
+        AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, PCWSTR(assoc.as_ptr()), PCWSTR::null(), Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len)
+    };
+    if hr.is_err() {
+        return None;
+    }
+    let s = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+    (!s.is_empty()).then_some(s)
+}
+
+/// The current user's SID ("S-1-5-21-…"): names their Recycle Bin folders.
+pub fn user_sid() -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut buf = vec![0u8; 256];
+        let mut len = 0u32;
+        let r = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr() as *mut c_void), buf.len() as u32, &mut len);
+        let _ = CloseHandle(token);
+        r.ok()?;
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s = windows::core::PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut s).ok()?;
+        let out = s.to_string().ok();
+        LocalFree(Some(HLOCAL(s.0 as *mut c_void)));
+        out
+    }
 }

@@ -148,6 +148,59 @@ fn appearance(app: &mut App, ui: &mut Ui) {
         }
     });
     divider(app, ui);
+    // Scale applies when the slider is released (resizing the dialog under
+    // the pointer mid-drag would make it jump).
+    let scale_id = Id::unique("scale-drag");
+    let s = &mut app.settings;
+    widgets::setting_row(ui, &pal, ty, "Escala da interface", "Também em Ctrl + = / Ctrl + − / Ctrl + 0", |ui| {
+        let mut pct = ui.data(|d| d.get_temp::<f32>(scale_id)).unwrap_or((s.ui_scale * 100.0).round());
+        let r = ui.add(egui::Slider::new(&mut pct, 50.0..=200.0).step_by(5.0).fixed_decimals(0).suffix("%"));
+        if r.dragged() {
+            ui.data_mut(|d| d.insert_temp(scale_id, pct));
+        } else if r.drag_stopped() || r.changed() {
+            s.ui_scale = pct / 100.0;
+            ui.data_mut(|d| d.remove::<f32>(scale_id));
+        }
+        if (s.ui_scale - 1.0).abs() > 1e-3 && widgets::pill_button(ui, &pal, ty, "100%").clicked() {
+            s.ui_scale = 1.0;
+        }
+    });
+    divider(app, ui);
+    let s = &mut app.settings;
+    widgets::setting_row(ui, &pal, ty, "Granulado (noise)", "Textura sutil sobre as superfícies", |ui| {
+        let mut pct = (s.noise * 100.0).round();
+        if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).changed() {
+            s.noise = pct / 100.0;
+        }
+    });
+    divider(app, ui);
+    let s = &mut app.settings;
+    widgets::setting_row(ui, &pal, ty, "Dither", "Pontilhado que se dissolve do topo", |ui| {
+        let mut pct = (s.dither * 100.0).round();
+        if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).changed() {
+            s.dither = pct / 100.0;
+        }
+    });
+    if app.settings.dither > 0.0 {
+        divider(app, ui);
+        let s = &mut app.settings;
+        widgets::setting_row(ui, &pal, ty, "Tamanho do ponto do dither", "", |ui| {
+            let sizes = [1u8, 2, 3, 4];
+            let cur = sizes.iter().position(|v| *v == s.dither_px).unwrap_or(1);
+            if let Some(i) = widgets::segmented_text(ui, &pal, ty, &["1 px", "2 px", "3 px", "4 px"], cur) {
+                s.dither_px = sizes[i];
+            }
+        });
+    }
+    divider(app, ui);
+    let s = &mut app.settings;
+    widgets::setting_row(ui, &pal, ty, "Degradê de cima para baixo", "Cor de destaque que some do topo", |ui| {
+        let mut pct = (s.gradient * 100.0).round();
+        if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).step_by(1.0).fixed_decimals(0).suffix("%")).changed() {
+            s.gradient = pct / 100.0;
+        }
+    });
+    divider(app, ui);
     let pal2 = app.pal.clone();
     let s = &mut app.settings;
     widgets::setting_row(ui, &pal2, ty, "Pastas na cor de destaque", "Os ícones de pasta acompanham a cor escolhida", |ui| {
@@ -161,6 +214,7 @@ fn appearance(app: &mut App, ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(r, cr(sp::R_LG), pal.window_bg);
+    crate::fx::paint(p, r, cr(sp::R_LG), &app.settings, &pal);
     p.rect_stroke(r, cr(sp::R_LG), Stroke::new(1.0, pal.separator), StrokeKind::Inside);
     let side = Rect::from_min_size(r.min + vec2(sp::S1, sp::S1), vec2(120.0, r.height() - sp::S2));
     for i in 0..3 {

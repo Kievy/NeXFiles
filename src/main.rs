@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod archive;
+mod fileops;
+mod jobs;
 mod fonts;
 mod fsmodel;
+mod fx;
 mod highlight;
 mod icons;
 mod index;
@@ -11,6 +15,9 @@ mod lan_ui;
 mod tabs;
 mod overview;
 mod preview;
+mod picker;
+mod props;
+mod recycle;
 mod settings;
 mod settings_ui;
 mod shell;
