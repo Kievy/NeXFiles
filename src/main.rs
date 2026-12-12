@@ -11,6 +11,8 @@ mod highlight;
 mod icons;
 mod index;
 mod lan;
+mod media;
+mod pdf;
 mod lan_ui;
 mod tabs;
 mod update;

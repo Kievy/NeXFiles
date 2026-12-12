@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 /// What the chosen folder is for.
 pub enum PickFor {
     Extract(PathBuf),
+    /// Some entries of an archive (paths inside it).
+    ExtractItems(PathBuf, Vec<String>),
 }
 
 pub struct FolderPick {
@@ -324,6 +326,7 @@ impl App {
             if let Some(dest) = fp.dest() {
                 match fp.for_ {
                     PickFor::Extract(archive) => self.extract(archive, Some(dest)),
+                    PickFor::ExtractItems(archive, items) => self.extract_items(archive, items, dest),
                 }
             }
             return;

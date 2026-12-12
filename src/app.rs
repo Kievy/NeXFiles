@@ -187,6 +187,10 @@ pub enum Action {
     Extract { archive: PathBuf, dest: Option<PathBuf> },
     /// Ask for a folder, then extract there.
     ExtractTo(PathBuf),
+    /// Pick a folder and extract these entries of the archive there.
+    ExtractItems { archive: PathBuf, items: Vec<String> },
+    /// Extract one entry to a temp folder and open it.
+    OpenArchiveItem { archive: PathBuf, item: String },
     /// Zip the selection.
     Compress,
     /// Recycle Bin: restore the selection (or everything).
@@ -974,6 +978,16 @@ impl App {
         self.spawn_job(crate::jobs::Job::new(label), vec![parent], move |job| crate::archive::extract(&archive, &p2, job).map(|p| vec![p]));
     }
 
+    pub fn extract_items(&mut self, archive: PathBuf, items: Vec<String>, dest: PathBuf) {
+        let label = if items.len() == 1 {
+            format!("Extraindo “{}”", items[0].rsplit('/').next().unwrap_or(&items[0]))
+        } else {
+            format!("Extraindo {} itens de “{}”", items.len(), crate::util::display_name(&archive))
+        };
+        let d2 = dest.clone();
+        self.spawn_job(crate::jobs::Job::new(label), vec![dest], move |job| crate::archive::extract_items(&archive, &items, &d2, job));
+    }
+
     fn compress(&mut self, sources: Vec<PathBuf>) {
         let Some(parent) = sources.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
         if sources.iter().any(|p| p.parent() != Some(parent.as_path())) {
@@ -1494,6 +1508,25 @@ impl App {
                 Action::ExtractTo(archive) => {
                     let start = archive.parent().map(Path::to_path_buf).unwrap_or_default();
                     self.pick_folder_for("Extrair para", "Extrair aqui", start, crate::picker::PickFor::Extract(archive));
+                }
+                Action::ExtractItems { archive, items } => {
+                    let start = archive.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let title = if items.len() == 1 {
+                        format!("Extrair “{}” para", items[0].rsplit('/').next().unwrap_or(&items[0]))
+                    } else {
+                        format!("Extrair {} itens para", items.len())
+                    };
+                    self.pick_folder_for(&title, "Extrair aqui", start, crate::picker::PickFor::ExtractItems(archive, items));
+                }
+                Action::OpenArchiveItem { archive, item } => {
+                    let name = item.rsplit('/').next().unwrap_or(&item).to_string();
+                    let job = crate::jobs::Job::new(format!("Abrindo “{name}”"));
+                    self.spawn_job(job, vec![], move |job| {
+                        let p = crate::archive::extract_for_open(&archive, &item, job)?;
+                        crate::shell::com_init();
+                        crate::shell::open(&p)?;
+                        Ok(vec![])
+                    });
                 }
                 Action::Compress => {
                     let paths = self.selected_paths();

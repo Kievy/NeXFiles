@@ -33,7 +33,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | | |
 | --- | --- |
 | 🗂️ **Três visualizações** | Colunas (estilo Miller), lista com cabeçalho ordenável e grade com miniaturas. `Ctrl+1` `Ctrl+2` `Ctrl+3` |
-| 👁️ **Pré-visualização** | Imagens e vídeos, código com realce de sintaxe e números de linha, além dos metadados do arquivo. |
+| 👁️ **Pré-visualização** | Imagens, GIFs animados, vídeo e áudio com play/pausa, barra de tempo e mudo, páginas de PDF, conteúdo de `.zip`/`.rar`/`.7z`, código com realce de sintaxe, além dos metadados do arquivo. |
 | 🗃️ **Abas** | `Ctrl+T` abre, `Ctrl+W` fecha, `Ctrl+Shift+T` reabre; arraste para reordenar. As abas voltam ao reabrir o app. |
 | 🪟 **Painel duplo** | `Ctrl+D` mostra duas pastas lado a lado; arraste entre elas ou use `Shift+F5` (copiar) e `Shift+F6` (mover). |
 | 🔎 **Busca indexada** | Índice próprio dos nomes de arquivo, criado em segundo plano. Resultados instantâneos em todo o disco. |
@@ -45,7 +45,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), escala da interface, granulado, dither e degradê ajustáveis, ícone das pastas fixadas, fontes e densidade. |
 | 🔄 **Atualização automática** | Verifica as releases deste repositório, baixa em segundo plano (conferindo o SHA-256) e instala ao reiniciar ou ao fechar o app. Funciona na versão instalada e na portátil; pode ser desligada em *Configurações → Sobre*. |
 | 🪶 **Leve** | O índice de busca só é carregado quando você busca e sai da memória quando fica parado; ao minimizar, o app devolve a memória ao Windows. |
-| 🗜️ **Arquivos compactados** | Duplo clique extrai `.zip`, `.7z`, `.rar`, `.tar.*` e `.cab` ali mesmo; também há **Extrair para…** (com seletor de pasta próprio) e **Compactar em .zip**. |
+| 🗜️ **Arquivos compactados** | Duplo clique extrai `.zip`, `.7z`, `.rar`, `.tar.*` e `.cab` ali mesmo; também há **Extrair para…** (com seletor de pasta próprio) e **Compactar em .zip**. No painel de pré-visualização dá para navegar pelas pastas do arquivo, abrir um item ou extrair só os selecionados. |
 | 📋 **Copiar e mover com progresso** | Cópia feita pelo próprio app: velocidade, tempo restante, cancelar e um diálogo próprio para nomes repetidos (substituir, ignorar, manter ambos). Mover no mesmo disco é instantâneo. |
 | 🗑️ **Lixeira integrada** | Veja, restaure e exclua de vez os itens da Lixeira sem sair do app, com o local original e a data de exclusão. |
 | ℹ️ **Propriedades** | Janela própria com tamanho (calculado em segundo plano), tamanho em disco, datas, atributos e renomear; também para discos e seleções múltiplas. `Alt+Enter` |
@@ -127,12 +127,13 @@ As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de bu
 | `src/views.rs` | Colunas, lista, grade, seleção por arrasto, barra de status, menus de contexto |
 | `src/sidebar.rs` | Barra lateral |
 | `src/preview.rs` | Painel de pré-visualização |
+| `src/media.rs` / `src/pdf.rs` | Reprodução de vídeo/áudio (Media Foundation), GIF animado (WIC) e páginas de PDF (`Windows.Data.Pdf`) |
 | `src/overview.rs` | Página “Visão geral” |
 | `src/settings_ui.rs` / `src/settings.rs` | Tela e modelo de configurações |
 | `src/shell.rs` | Win32/Shell: operações de arquivo, área de transferência, DWM, unidades, recentes |
 | `src/thumbs.rs` | Miniaturas assíncronas (Shell + WIC) |
 | `src/fileops.rs` / `src/jobs.rs` | Copiar/mover com progresso e conflitos; tarefas em segundo plano |
-| `src/archive.rs` | Extrair e compactar (via `tar.exe` do Windows) |
+| `src/archive.rs` | Listar, extrair e compactar (zip nativo; demais formatos via `tar.exe` do Windows) |
 | `src/recycle.rs` | Lixeira: listar, restaurar, excluir |
 | `src/props.rs` / `src/picker.rs` | Janela de propriedades e seletor de pasta |
 | `src/fx.rs` | Granulado, dither e degradê |
