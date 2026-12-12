@@ -456,4 +456,61 @@ fn about(app: &mut App, ui: &mut Ui) {
         ui.label(egui::RichText::new(line).font(ty.body()).color(pal.text_2));
         ui.add_space(sp::HALF);
     }
+    updates(app, ui);
+}
+
+fn updates(app: &mut App, ui: &mut Ui) {
+    use crate::update::State;
+    ui.add_space(sp::S2);
+    header(app, ui, "Atualizações");
+    toggle_row(app, ui, "Atualizar automaticamente", "Procura novas versões no GitHub, baixa em segundo plano e instala ao reiniciar", |s| &mut s.auto_update);
+    let (pal, ty) = (app.pal.clone(), app.ty);
+    let state = app.updater.state();
+    let desc = match &state {
+        State::Idle => format!("Versão instalada: {}", crate::update::current_version()),
+        State::Checking => "Procurando atualizações…".to_string(),
+        State::UpToDate { at } => {
+            let age = at.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+            let when = if age < 60 { "agora".to_string() } else if age < 3600 { format!("há {} min", age / 60) } else { format!("há {} h", age / 3600) };
+            format!("Você está na versão mais recente ({}) · verificado {when}", crate::update::current_version())
+        }
+        State::Downloading { version } => match app.updater.progress() {
+            Some(p) => format!("Baixando a versão {version}… {:.0}%", p * 100.0),
+            None => format!("Baixando a versão {version}…"),
+        },
+        State::Ready { version, .. } => format!("Versão {version} baixada e pronta para instalar"),
+        State::Failed(e) => format!("Não foi possível atualizar: {e}"),
+    };
+    if matches!(state, State::Checking | State::Downloading { .. }) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    let mut check = false;
+    let mut restart = false;
+    widgets::setting_row(ui, &pal, ty, "Versão", &desc, |ui| {
+        if matches!(state, State::Ready { .. }) {
+            if widgets::button(ui, &pal, ty, "Reiniciar e atualizar", true, false).clicked() {
+                restart = true;
+            }
+        } else {
+            let busy = matches!(state, State::Checking | State::Downloading { .. });
+            if ui.add_enabled_ui(!busy, |ui| widgets::button(ui, &pal, ty, "Verificar agora", false, false)).inner.clicked() {
+                check = true;
+            }
+        }
+    });
+    divider(app, ui);
+    let how = if app.updater.is_installed() { "Instalado: as atualizações usam o instalador, em silêncio." } else { "Portátil: o próprio NeXFiles.exe é substituído pela nova versão." };
+    widgets::setting_row(ui, &pal, ty, "Página de versões", how, |ui| {
+        if widgets::pill_button(ui, &pal, ty, "Abrir no GitHub").clicked() {
+            crate::shell::open_url(crate::update::RELEASES_PAGE);
+        }
+    });
+    if check {
+        let ctx = ui.ctx().clone();
+        app.updater.check(&ctx);
+    }
+    if restart {
+        let ctx = ui.ctx().clone();
+        app.restart_to_update(&ctx);
+    }
 }

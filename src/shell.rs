@@ -66,6 +66,14 @@ pub fn com_init() {
 // ---------------------------------------------------------------------------
 // Opening things
 
+/// Open a web page in the default browser.
+pub fn open_url(url: &str) {
+    let u: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        ShellExecuteW(None, w!("open"), PCWSTR(u.as_ptr()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
 pub fn open(path: &Path) -> Result<(), String> {
     let file = wide(path);
     let dir = path.parent().map(wide);

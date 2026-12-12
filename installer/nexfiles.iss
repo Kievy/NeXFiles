@@ -1,9 +1,9 @@
 ; NeXFiles installer (Inno Setup 6).
-; Build:  iscc /DAppVersion=0.2.0 installer\nexfiles.iss
+; Build:  iscc /DAppVersion=0.3.0 installer\nexfiles.iss
 ; Output: dist\NeXFiles-Setup-<versão>.exe
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.0"
 #endif
 
 [Setup]
@@ -53,6 +53,19 @@ Name: "{autodesktop}\NeXFiles"; Filename: "{app}\NeXFiles.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\NeXFiles.exe"; Description: "{cm:LaunchProgram,NeXFiles}"; Flags: nowait postinstall skipifsilent
+; Automatic update (silent, started by the app with /RELAUNCH): reopen it.
+Filename: "{app}\NeXFiles.exe"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
 
 ; Settings (%APPDATA%\NeXFiles) and the search index (%LOCALAPPDATA%\NeXFiles)
 ; are kept on uninstall, so a reinstall picks up where you left off.
+
+[Code]
+function ShouldRelaunch: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/RELAUNCH') = 0 then
+      Result := True;
+end;

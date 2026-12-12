@@ -43,6 +43,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | 🕘 **Recentes** | Arquivos e pastas usados recentemente, com opção de remover um item ou limpar tudo. |
 | 📊 **Visão geral** | Uso do disco por categoria e sugestões do que dá para liberar (Lixeira, temporários). |
 | 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), escala da interface, granulado, dither e degradê ajustáveis, ícone das pastas fixadas, fontes e densidade. |
+| 🔄 **Atualização automática** | Verifica as releases deste repositório, baixa em segundo plano (conferindo o SHA-256) e instala ao reiniciar ou ao fechar o app. Funciona na versão instalada e na portátil; pode ser desligada em *Configurações → Sobre*. |
 | 🪶 **Leve** | O índice de busca só é carregado quando você busca e sai da memória quando fica parado; ao minimizar, o app devolve a memória ao Windows. |
 | 🗜️ **Arquivos compactados** | Duplo clique extrai `.zip`, `.7z`, `.rar`, `.tar.*` e `.cab` ali mesmo; também há **Extrair para…** (com seletor de pasta próprio) e **Compactar em .zip**. |
 | 📋 **Copiar e mover com progresso** | Cópia feita pelo próprio app: velocidade, tempo restante, cancelar e um diálogo próprio para nomes repetidos (substituir, ignorar, manter ambos). Mover no mesmo disco é instantâneo. |
@@ -135,6 +136,7 @@ As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de bu
 | `src/recycle.rs` | Lixeira: listar, restaurar, excluir |
 | `src/props.rs` / `src/picker.rs` | Janela de propriedades e seletor de pasta |
 | `src/fx.rs` | Granulado, dither e degradê |
+| `src/update.rs` | Atualização automática (GitHub Releases via WinHTTP) |
 | `src/tabs.rs` | Barra de abas e painel duplo |
 | `src/index.rs` | Índice de busca (varredura paralela, cache em disco) |
 | `src/lan.rs` | Transferência local: servidor HTTP, API, descoberta UDP, cliente PC↔PC |

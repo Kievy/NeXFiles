@@ -13,6 +13,7 @@ mod index;
 mod lan;
 mod lan_ui;
 mod tabs;
+mod update;
 mod overview;
 mod preview;
 mod picker;

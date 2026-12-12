@@ -304,6 +304,7 @@ pub struct App {
     applied_zoom: f32,
     /// Pinned folder whose icon is being chosen.
     pub icon_pick: Option<PathBuf>,
+    pub updater: crate::update::Updater,
 }
 
 /// Navigation state of one file pane (a tab holds one or two).
@@ -453,6 +454,7 @@ impl App {
             folder_pick: None,
             applied_zoom: 1.0,
             icon_pick: None,
+            updater: crate::update::Updater::new(),
         };
         app.fonts_key = Some((app.settings.ui_font.clone(), app.settings.mono_font.clone()));
         app.tabs.push(Tab::new(vec![Pane::new(Location::Dir(start.clone()))], 0));
@@ -1157,6 +1159,7 @@ impl App {
                 }
             }
         }
+        self.updater.tick(self.settings.auto_update, ctx);
         let roots = self.index_roots();
         self.index.configure(self.settings.index_enabled, roots);
         if self.index.status().building {
@@ -2317,6 +2320,7 @@ impl App {
             self.icon_picker(ctx);
         }
         self.job_cards(ctx);
+        self.update_card(ctx);
         if self.settings_open {
             crate::settings_ui::show(self, ctx);
         }
@@ -2689,6 +2693,75 @@ impl App {
     }
 }
 
+impl App {
+    /// Install the downloaded update and restart into it.
+    pub fn restart_to_update(&mut self, ctx: &egui::Context) {
+        self.settings.save();
+        match self.updater.apply(true) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.toast(e, true),
+        }
+    }
+
+    /// "Version x is ready" card, top right under the toolbar.
+    fn update_card(&mut self, ctx: &egui::Context) {
+        let crate::update::State::Ready { version, notes_url } = self.updater.state() else { return };
+        if self.updater.dismissed.as_deref() == Some(version.as_str()) {
+            return;
+        }
+        let (pal, ty) = (self.pal.clone(), self.ty);
+        let area = self.content_rect;
+        let mut restart = false;
+        let mut later = false;
+        egui::Area::new(Id::unique("update-card"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(area.max.x - sp::S2, area.min.y + sp::S2))
+            .pivot(Align2::RIGHT_TOP)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(pal.elevated)
+                    .stroke(Stroke::new(1.0, pal.elevated_border))
+                    .corner_radius(cr(sp::R_LG))
+                    .inner_margin(egui::Margin::same(sp::S2 as i8))
+                    .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: pal.shadow })
+                    .show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.spacing_mut().item_spacing = vec2(sp::S1, sp::S1);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(sp::ICON), Sense::hover());
+                            icons::paint(ui.painter(), Icon::Download, r, pal.accent);
+                            ui.label(egui::RichText::new(format!("NeXFiles {version} está pronto")).font(ty.body_strong()).color(pal.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if widgets::icon_button(ui, &pal, Icon::X, "Depois", false).clicked() {
+                                    later = true;
+                                }
+                            });
+                        });
+                        ui.label(
+                            egui::RichText::new("A atualização já foi baixada. Reinicie para instalar agora, ou ela será instalada quando você fechar o app.")
+                                .font(ty.small())
+                                .color(pal.text_2),
+                        );
+                        ui.add_space(sp::HALF);
+                        ui.horizontal(|ui| {
+                            if widgets::button(ui, &pal, ty, "Reiniciar e atualizar", true, false).clicked() {
+                                restart = true;
+                            }
+                            if widgets::button(ui, &pal, ty, "Novidades", false, false).clicked() {
+                                shell::open_url(&notes_url);
+                            }
+                        });
+                    });
+            });
+        if later {
+            self.updater.dismissed = Some(version);
+        }
+        if restart {
+            self.restart_to_update(ctx);
+        }
+    }
+}
+
 /// "~2 min restantes".
 fn eta(secs: f64) -> String {
     let s = secs.round() as u64;
@@ -2763,6 +2836,10 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.settings.save();
+        // A downloaded update the user didn't restart for goes in now.
+        if self.settings.auto_update && self.updater.ready() {
+            let _ = self.updater.apply(false);
+        }
     }
 }
 

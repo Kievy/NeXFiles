@@ -186,6 +186,9 @@ pub struct Settings {
     /// Start the transfer server (stay visible on the LAN) at launch.
     pub lan_autostart: bool,
 
+    /// Look for new releases on GitHub, download and install them.
+    pub auto_update: bool,
+
     // Window
     pub window_size: [f32; 2],
     pub maximized: bool,
@@ -241,6 +244,7 @@ impl Default for Settings {
             dither_px: 2,
             lan_dest: None,
             lan_autostart: false,
+            auto_update: true,
             window_size: [1184.0, 720.0],
             maximized: false,
         }
