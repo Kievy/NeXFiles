@@ -50,6 +50,8 @@ pub struct Preview {
     arc: Option<ArcView>,
     /// Mute carries over from one file to the next.
     muted: bool,
+    /// Playback volume, 0.0 ..= 1.0 (kept between files).
+    volume: f32,
 }
 
 /// Browsing state of the archive shown in the pane.
@@ -175,6 +177,7 @@ impl Preview {
             pdf: None,
             arc: None,
             muted: false,
+            volume: 1.0,
         }
     }
 
@@ -359,14 +362,24 @@ impl App {
             let mut bottom = box_rect.max.y;
             let px = bucket(box_rect.width().max(box_rect.height()) * ppp);
             // A playing video or animated GIF replaces the still thumbnail.
+            // Live frames are decoded at the size they're shown, not a bucket.
+            let snap = |v: f32| ((v * ppp).ceil() as u32).div_ceil(64) * 64;
             let live_frame = if video {
                 self.preview.player.as_mut().and_then(|p| {
-                    p.set_max_px(px.min(1920));
+                    let st = p.status();
+                    let side = if st.size[0] > 0 && st.size[1] > 0 {
+                        let f = crate::views::fit_rect(box_rect, vec2(st.size[0] as f32, st.size[1] as f32));
+                        f.width().max(f.height())
+                    } else {
+                        box_rect.width()
+                    };
+                    p.set_max_px(snap(side).min(1920));
                     p.texture(ui.ctx())
                 })
             } else if gif {
                 if self.preview.gif.is_none() {
-                    self.preview.gif = Some(Gif::new(&e.path, ui.ctx(), px.min(1024)));
+                    let side = box_rect.width().max(box_rect.height());
+                    self.preview.gif = Some(Gif::new(&e.path, ui.ctx(), snap(side).min(768)));
                 }
                 self.preview.gif.as_mut().and_then(|g| g.texture(ui.ctx()))
             } else {
@@ -435,7 +448,7 @@ impl App {
         ui.painter().galley(pos2(gx, y), g, pal.text);
         y += gh + sp::HALF;
         let sub = if e.is_dir {
-            let n = self.dirs.get(&e.path).filter(|d| !d.loading || !d.entries.is_empty()).map(|d| d.entries.iter().filter(|x| self.settings.show_hidden || !x.hidden).count());
+            let n = self.dirs.get(&e.path).filter(|d| !d.loading || !d.entries.is_empty()).map(|d| d.entries.iter().filter(|x| x.visible(self.settings.show_hidden, self.settings.hide_protected)).count());
             match n {
                 Some(n) => format!("Pasta · {}", util::format_count(n, "item", "itens")),
                 None => "Pasta".into(),
@@ -609,18 +622,20 @@ impl App {
             Some(p) if p.status().error.is_none() => p.toggle(),
             _ => {
                 let px = bucket(width * ctx.pixels_per_point()).min(1920);
-                self.preview.player = Some(Player::new(path, ctx, self.preview.muted, px));
+                self.preview.player = Some(Player::new(path, ctx, self.preview.muted, self.preview.volume, px));
             }
         }
     }
 
-    /// Play/pause, position, seek bar and mute.
+    /// Play/pause, position, seek bar, volume and mute.
     fn media_bar(&mut self, ui: &mut Ui, rect: Rect, path: &Path, video: bool) {
         let (pal, ty) = (self.pal.clone(), self.ty);
         let st = self.preview.player.as_ref().map(|p| p.status()).unwrap_or_default();
         let started = self.preview.player.is_some();
         let playing = started && !st.paused && !st.ended && st.error.is_none();
         let muted = if started { st.muted } else { self.preview.muted };
+        let volume = self.preview.volume;
+        let silent = muted || volume <= 0.0;
         let pos = if started { crate::media::clock(st.position) } else { "0:00".into() };
         let dur = if st.duration > 0.0 { crate::media::clock(st.duration) } else { "--:--".into() };
         let time = format!("{pos} / {dur}");
@@ -628,8 +643,10 @@ impl App {
 
         let b = sp::BUTTON;
         let cy = rect.center().y;
+        let vol_w = (rect.width() * 0.2).clamp(44.0, 80.0);
         let play_r = Rect::from_center_size(pos2(rect.min.x + b / 2.0, cy), vec2(b, b));
-        let mute_r = Rect::from_center_size(pos2(rect.max.x - b / 2.0, cy), vec2(b, b));
+        let mute_r = Rect::from_center_size(pos2(rect.max.x - vol_w - b / 2.0, cy), vec2(b, b));
+        let vol_r = Rect::from_min_max(pos2(mute_r.max.x, rect.min.y), pos2(rect.max.x, rect.max.y));
         let time_r = Rect::from_min_max(pos2(mute_r.min.x - sp::HALF - tw, rect.min.y), pos2(mute_r.min.x - sp::HALF, rect.max.y));
         let track = Rect::from_min_max(pos2(play_r.max.x + sp::S1, rect.min.y), pos2(time_r.min.x - sp::S1, rect.max.y));
 
@@ -638,12 +655,15 @@ impl App {
         let play_clicked = bui
             .scope_builder(egui::UiBuilder::new().max_rect(play_r), |ui| widgets::icon_button(ui, &pal, if playing { Icon::Pause } else { Icon::Play }, tip, false).clicked())
             .inner;
-        let mtip = if muted { "Ativar som" } else { "Silenciar" };
-        let mute_clicked = bui
-            .scope_builder(egui::UiBuilder::new().max_rect(mute_r), |ui| {
-                widgets::icon_button(ui, &pal, if muted { Icon::VolumeMute } else { Icon::VolumeHigh }, mtip, muted).clicked()
-            })
-            .inner;
+        let mtip = if silent { "Ativar som" } else { "Silenciar" };
+        let mute_icon = if silent {
+            Icon::VolumeMute
+        } else if volume < 0.5 {
+            Icon::VolumeLow
+        } else {
+            Icon::VolumeHigh
+        };
+        let mute_resp = bui.scope_builder(egui::UiBuilder::new().max_rect(mute_r), |ui| widgets::icon_button(ui, &pal, mute_icon, mtip, silent)).inner;
         ui.painter().text(pos2(time_r.max.x, cy), Align2::RIGHT_CENTER, &time, ty.caption(), pal.text_2);
 
         let mut seek = None;
@@ -667,13 +687,77 @@ impl App {
                 }
             }
         }
+
+        // Volume: drag/click the slider, or scroll over it or the speaker.
+        let mut new_volume = None;
+        {
+            let resp = ui.interact(vol_r, egui::Id::unique(("preview-media-volume", path)), Sense::click_and_drag());
+            let line = Rect::from_center_size(vol_r.center(), vec2(vol_r.width() - 12.0, 4.0));
+            let shown = if silent { 0.0 } else { volume };
+            ui.painter().rect_filled(line, cr(2), pal.separator);
+            let mut done = line;
+            done.max.x = line.min.x + line.width() * shown;
+            ui.painter().rect_filled(done, cr(2), if silent { pal.text_3 } else { pal.accent });
+            let hot = resp.hovered() || resp.dragged();
+            if hot {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            ui.painter().circle_filled(pos2(done.max.x, line.center().y), if hot { 6.0 } else { 4.5 }, if hot { pal.text } else if silent { pal.text_3 } else { pal.accent });
+            if resp.clicked() || resp.dragged() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    new_volume = Some(((p.x - line.min.x) / line.width()).clamp(0.0, 1.0));
+                }
+            }
+            if resp.hovered() || mute_resp.hovered() {
+                let wheel: f32 = ui.input(|i| {
+                    i.events
+                        .iter()
+                        .map(|e| match e {
+                            egui::Event::MouseWheel { delta, unit, .. } => match unit {
+                                egui::MouseWheelUnit::Point => delta.y / 50.0,
+                                _ => delta.y,
+                            },
+                            _ => 0.0,
+                        })
+                        .sum()
+                });
+                if wheel != 0.0 {
+                    let base = if silent { 0.0 } else { volume };
+                    new_volume = Some((base + wheel * 0.05).clamp(0.0, 1.0));
+                }
+            }
+            let pct = format!("Volume: {}%", (shown * 100.0).round() as i32);
+            resp.on_hover_text(pct);
+        }
+
         if play_clicked {
             self.toggle_media(ui.ctx(), path, rect.width());
         }
-        if mute_clicked {
-            self.preview.muted = !muted;
+        if mute_resp.clicked() {
+            // Unmuting from zero volume brings the sound back at a usable level.
+            let unmute = silent;
+            if unmute && self.preview.volume <= 0.0 {
+                self.preview.volume = 0.5;
+                if let Some(p) = &mut self.preview.player {
+                    p.set_volume(0.5);
+                }
+            }
+            self.preview.muted = !unmute;
             if let Some(p) = &mut self.preview.player {
-                p.set_muted(!muted);
+                p.set_muted(!unmute);
+            }
+        }
+        if let Some(v) = new_volume {
+            self.preview.volume = v;
+            if let Some(p) = &mut self.preview.player {
+                p.set_volume(v);
+            }
+            // Raising the volume unmutes.
+            if v > 0.0 && muted {
+                self.preview.muted = false;
+                if let Some(p) = &mut self.preview.player {
+                    p.set_muted(false);
+                }
             }
         }
         if let (Some(t), Some(p)) = (seek, &mut self.preview.player) {
@@ -958,7 +1042,7 @@ fn accent_pill(ui: &mut Ui, pal: &crate::theme::Palette, ty: crate::theme::Type,
 /// Round play badge drawn over video pictures.
 fn play_badge(ui: &Ui, c: egui::Pos2, hot: bool) {
     ui.painter().circle_filled(c, 24.0, Color32::from_black_alpha(if hot { 190 } else { 140 }));
-    icons::paint_centered(ui.painter(), Icon::Play, Rect::from_center_size(c + vec2(1.5, 0.0), vec2(22.0, 22.0)), 22.0, Color32::WHITE);
+    icons::paint_centered(ui.painter(), Icon::Play, Rect::from_center_size(c, vec2(22.0, 22.0)), 22.0, Color32::WHITE);
 }
 
 fn node_icon(n: &Node, pal: &crate::theme::Palette) -> (icons::Ico, Color32) {
@@ -974,6 +1058,7 @@ fn node_icon(n: &Node, pal: &crate::theme::Palette) -> (icons::Ico, Color32) {
         modified: None,
         created: None,
         hidden: false,
+        protected: false,
     };
     e.icon(pal)
 }

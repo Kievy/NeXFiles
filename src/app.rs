@@ -499,6 +499,7 @@ impl App {
             desc: self.settings.sort_desc,
             folders_first: self.settings.folders_first,
             show_hidden: self.settings.show_hidden,
+            hide_protected: self.settings.hide_protected,
             filter: if filter { self.p.search_text.trim().to_string() } else { String::new() },
         }
     }
@@ -941,6 +942,7 @@ impl App {
                 e.size = it.size;
                 e.modified = it.deleted;
                 e.hidden = false;
+                e.protected = false;
                 Some(e)
             })
             .collect()
@@ -1652,27 +1654,20 @@ impl App {
             }
             Pending::EmptyRecycleBin => {
                 self.recycle_seen = u64::MAX;
-                let hwnd = self.hwnd;
-                let tx = self.ops_tx.clone();
-                let ctx = self.ctx_clone();
-                self.ops_running += 1;
-                std::thread::spawn(move || {
-                    let r = shell::empty_recycle_bin(hwnd);
-                    let _ = tx.send(OpDone { refresh: vec![], error: r.err(), select: vec![] });
-                    ctx.request_repaint();
-                });
+                self.p.sel.clear();
+                let job = crate::jobs::Job::with_icon("Esvaziando a Lixeira".into(), Icon::Trash2);
+                self.spawn_job(job, vec![], |job| crate::recycle::empty(job).map(|_| Vec::new()));
             }
             Pending::CleanTemp(items) => self.run_op(FileOp::Recycle, items, None),
             Pending::PurgeRecycle(items) => {
-                let tx = self.ops_tx.clone();
-                let ctx = self.ctx_clone();
-                self.ops_running += 1;
                 self.p.sel.clear();
-                std::thread::spawn(move || {
-                    let r = crate::recycle::purge(&items);
-                    let _ = tx.send(OpDone { refresh: vec![], error: r.err(), select: vec![] });
-                    ctx.request_repaint();
-                });
+                let label = if items.len() == 1 {
+                    format!("Excluindo “{}” permanentemente", items[0].name())
+                } else {
+                    format!("Excluindo {} itens permanentemente", crate::util::group_digits(items.len()))
+                };
+                let job = crate::jobs::Job::with_icon(label, Icon::Trash2);
+                self.spawn_job(job, vec![], move |job| crate::recycle::purge(&items, job).map(|_| Vec::new()));
                 self.recycle_seen = u64::MAX;
             }
             Pending::ClearRecents => {
@@ -2206,6 +2201,7 @@ impl App {
         let dir = self.current_dir();
         let mut acts = Vec::new();
         let mut toggle_hidden = false;
+        let mut toggle_protected = false;
         let mut toggle_ext = false;
         egui::Popup::menu(button).show(|ui| {
             widgets::prepare_menu(ui);
@@ -2256,6 +2252,13 @@ impl App {
             if widgets::menu_check(ui, &pal, ty, "Mostrar itens ocultos", self.settings.show_hidden).clicked() {
                 toggle_hidden = true;
             }
+            if self.settings.show_hidden
+                && widgets::menu_check_indented(ui, &pal, ty, "Ocultar arquivos do sistema", self.settings.hide_protected, sp::S3)
+                    .on_hover_text("Arquivos protegidos do sistema operacional (recomendado)")
+                    .clicked()
+            {
+                toggle_protected = true;
+            }
             if widgets::menu_check(ui, &pal, ty, "Mostrar extensões", self.settings.show_extensions).clicked() {
                 toggle_ext = true;
             }
@@ -2269,6 +2272,9 @@ impl App {
         });
         if toggle_hidden {
             self.settings.show_hidden = !self.settings.show_hidden;
+        }
+        if toggle_protected {
+            self.settings.hide_protected = !self.settings.hide_protected;
         }
         if toggle_ext {
             self.settings.show_extensions = !self.settings.show_extensions;
@@ -2632,14 +2638,13 @@ impl App {
                             if it > 0 {
                                 let secs = job.started.elapsed().as_secs_f64().max(0.001);
                                 let speed = bd as f64 / secs;
-                                let mut line = format!(
-                                    "{} de {} · {} de {}",
-                                    crate::util::group_digits(id.min(it) as usize),
-                                    crate::util::group_digits(it as usize),
-                                    crate::util::format_size(bd),
-                                    crate::util::format_size(bt)
-                                );
-                                if secs > 1.0 && speed > 0.0 {
+                                let mut line = format!("{} de {}", crate::util::group_digits(id.min(it) as usize), crate::util::group_digits(it as usize));
+                                if bt > 0 {
+                                    line.push_str(&format!(" · {} de {}", crate::util::format_size(bd), crate::util::format_size(bt)));
+                                } else {
+                                    line.push_str(" itens");
+                                }
+                                if bt > 0 && secs > 1.0 && speed > 0.0 {
                                     line.push_str(&format!(" · {}/s", crate::util::format_size(speed as u64)));
                                     let left = (bt.saturating_sub(bd)) as f64 / speed;
                                     if left >= 1.0 {

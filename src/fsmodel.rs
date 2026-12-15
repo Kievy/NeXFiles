@@ -236,6 +236,8 @@ pub struct Entry {
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
     pub hidden: bool,
+    /// Protected OS file: hidden *and* system.
+    pub protected: bool,
     pub kind: Kind,
 }
 
@@ -275,9 +277,15 @@ impl Entry {
             modified: md.modified().ok(),
             created: md.created().ok(),
             hidden: attrs & (ATTR_HIDDEN | ATTR_SYSTEM) != 0,
+            protected: attrs & ATTR_HIDDEN != 0 && attrs & ATTR_SYSTEM != 0,
             kind,
             ext,
         }
+    }
+
+    /// Whether the entry is listed with these view settings.
+    pub fn visible(&self, show_hidden: bool, hide_protected: bool) -> bool {
+        !self.hidden || (show_hidden && !(hide_protected && self.protected))
     }
 
     pub fn display_name(&self, show_ext: bool) -> &str {
@@ -449,6 +457,7 @@ pub struct OrderKey {
     pub desc: bool,
     pub folders_first: bool,
     pub show_hidden: bool,
+    pub hide_protected: bool,
     pub filter: String,
 }
 
@@ -487,7 +496,7 @@ impl DirState {
             let mut idx: Vec<u32> = (0..self.entries.len() as u32)
                 .filter(|&i| {
                     let e = &self.entries[i as usize];
-                    (key.show_hidden || !e.hidden) && (f.is_empty() || e.lower.contains(&f))
+                    e.visible(key.show_hidden, key.hide_protected) && (f.is_empty() || e.lower.contains(&f))
                 })
                 .collect();
             let es = &self.entries;

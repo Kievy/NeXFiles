@@ -33,7 +33,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | | |
 | --- | --- |
 | 🗂️ **Três visualizações** | Colunas (estilo Miller), lista com cabeçalho ordenável e grade com miniaturas. `Ctrl+1` `Ctrl+2` `Ctrl+3` |
-| 👁️ **Pré-visualização** | Imagens, GIFs animados, vídeo e áudio com play/pausa, barra de tempo e mudo, páginas de PDF, conteúdo de `.zip`/`.rar`/`.7z`, código com realce de sintaxe, além dos metadados do arquivo. |
+| 👁️ **Pré-visualização** | Imagens, GIFs animados, vídeo e áudio com play/pausa, barra de tempo, volume e mudo, páginas de PDF, conteúdo de `.zip`/`.rar`/`.7z`, código com realce de sintaxe, além dos metadados do arquivo. |
 | 🗃️ **Abas** | `Ctrl+T` abre, `Ctrl+W` fecha, `Ctrl+Shift+T` reabre; arraste para reordenar. As abas voltam ao reabrir o app. |
 | 🪟 **Painel duplo** | `Ctrl+D` mostra duas pastas lado a lado; arraste entre elas ou use `Shift+F5` (copiar) e `Shift+F6` (mover). |
 | 🔎 **Busca indexada** | Índice próprio dos nomes de arquivo, criado em segundo plano. Resultados instantâneos em todo o disco. |
@@ -127,7 +127,8 @@ As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de bu
 | `src/views.rs` | Colunas, lista, grade, seleção por arrasto, barra de status, menus de contexto |
 | `src/sidebar.rs` | Barra lateral |
 | `src/preview.rs` | Painel de pré-visualização |
-| `src/media.rs` / `src/pdf.rs` | Reprodução de vídeo/áudio (Media Foundation), GIF animado (WIC) e páginas de PDF (`Windows.Data.Pdf`) |
+| `src/media.rs` / `src/pdf.rs` | Reprodução de vídeo/áudio (Media Foundation, decodificação na GPU), GIF animado (WIC) e páginas de PDF (`Windows.Data.Pdf`) |
+| `src/host.rs` | Processo auxiliar para vídeo e PDF: a memória dos drivers e codecs é devolvida quando a prévia fecha |
 | `src/overview.rs` | Página “Visão geral” |
 | `src/settings_ui.rs` / `src/settings.rs` | Tela e modelo de configurações |
 | `src/shell.rs` | Win32/Shell: operações de arquivo, área de transferência, DWM, unidades, recentes |

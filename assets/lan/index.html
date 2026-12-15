@@ -7,53 +7,78 @@
 <title>NeXFiles · Transferência local</title>
 <style>
   :root {
-    --bg: #111214; --card: #1b1c1f; --line: #2a2b30; --text: #ececef; --text2: #a2a3ab; --text3: #6f7078;
-    --accent: #3b82f6; --accent2: #2f6fdb; --ok: #34c77b; --danger: #ef5350; --r: 16px;
+    --bg: #101113; --card: #1a1b1e; --card2: #222327; --line: #2b2c31; --text: #ececef; --text2: #a4a5ad; --text3: #707179;
+    --accent: #3b82f6; --accent2: #2f6fdb; --soft: rgba(59,130,246,.14); --ok: #34c77b; --danger: #ef5350; --r: 16px;
   }
   @media (prefers-color-scheme: light) {
-    :root { --bg: #f3f3f5; --card: #fff; --line: #e3e3e8; --text: #17181b; --text2: #55565d; --text3: #8b8c93; }
+    :root { --bg: #f2f2f5; --card: #fff; --card2: #f5f5f8; --line: #e2e2e8; --text: #17181b; --text2: #55565d; --text3: #8b8c93; --soft: rgba(59,130,246,.10); }
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: var(--bg); color: var(--text);
     font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; -webkit-font-smoothing: antialiased; }
-  main { max-width: 560px; margin: 0 auto; padding: 24px 16px 48px; }
-  header { display: flex; align-items: center; gap: 12px; margin: 8px 0 24px; }
-  .logo { width: 40px; height: 40px; border-radius: 10px; background: #000; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 6px; }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px calc(40px + env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; gap: 12px; margin: 4px 0 20px; }
+  .logo { width: 40px; height: 40px; border-radius: 11px; background: #000; display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 7px; flex: none; }
   .logo i { border-radius: 1.5px; background: linear-gradient(135deg, #60a5fa, #a78bfa); opacity: .15; }
   .logo i.on { opacity: 1; }
-  h1 { font-size: 18px; margin: 0; font-weight: 650; }
-  .sub { color: var(--text2); font-size: 13px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; margin-bottom: 16px; }
-  .card h2 { font-size: 15px; margin: 0 0 4px; font-weight: 620; }
-  .card p { margin: 0 0 16px; color: var(--text2); font-size: 13px; }
-  .drop { border: 1.5px dashed var(--line); border-radius: 12px; padding: 24px 16px; text-align: center; color: var(--text2);
-    cursor: pointer; transition: border-color .15s, background .15s; }
-  .drop.hot { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-  .drop b { color: var(--text); display: block; margin-bottom: 2px; font-weight: 600; }
-  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 10px 16px; cursor: pointer;
-    background: var(--accent); color: #fff; min-height: 40px; }
-  button:active { background: var(--accent2); }
-  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  .sub { color: var(--text2); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+  .dot.off { background: var(--danger); }
+
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 16px; }
+  .tab { font: inherit; font-weight: 600; font-size: 14px; border: 0; border-radius: 10px; padding: 10px 8px; background: transparent; color: var(--text2); cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .tab.on { background: var(--card2); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; display: inline-grid; place-items: center; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 4px; font-weight: 650; }
+  .muted { color: var(--text2); font-size: 13.5px; margin: 0; }
+  .steps { list-style: none; padding: 0; margin: 14px 0 16px; display: grid; gap: 10px; }
+  .steps li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; color: var(--text2); border: 0; padding: 0; }
+  .steps b { width: 22px; height: 22px; border-radius: 50%; background: var(--soft); color: var(--accent); font-size: 12px; display: grid; place-items: center; flex: none; }
+
+  button, a.btn { font: inherit; font-weight: 600; border: 0; border-radius: 12px; padding: 13px 16px; cursor: pointer; text-decoration: none;
+    background: var(--accent); color: #fff; min-height: 48px; width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 15px; }
+  button:active, a.btn:active { background: var(--accent2); }
+  button.ghost { background: transparent; color: var(--text2); border: 1px solid var(--line); min-height: 40px; padding: 8px 14px; width: auto; font-size: 14px; }
   button:disabled { opacity: .45; cursor: default; }
-  .row { display: flex; align-items: center; gap: 8px; }
-  .row.end { justify-content: flex-end; margin-top: 16px; }
-  ul { list-style: none; padding: 0; margin: 12px 0 0; }
-  li { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
-  li:first-child { border-top: 0; }
-  .name { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
-  .name span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .size { color: var(--text3); font-size: 12px; white-space: nowrap; }
-  .bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  svg { flex: none; }
+
+  .pick { border: 1.5px dashed var(--line); border-radius: 14px; padding: 26px 16px; text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+  .pick.hot { border-color: var(--accent); background: var(--soft); }
+  .pick .ic { width: 48px; height: 48px; border-radius: 14px; background: var(--soft); color: var(--accent); display: grid; place-items: center; margin: 0 auto 10px; }
+  .pick b { display: block; font-size: 15px; margin-bottom: 2px; }
+  .pick span { color: var(--text3); font-size: 13px; }
+
+  ul.files { list-style: none; padding: 0; margin: 14px 0 0; }
+  ul.files li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+  ul.files li:first-child { border-top: 0; }
+  .ft { width: 38px; height: 38px; border-radius: 10px; background: var(--card2); border: 1px solid var(--line); color: var(--text2); font-size: 10px; font-weight: 700;
+    display: grid; place-items: center; flex: none; letter-spacing: .02em; text-transform: uppercase; overflow: hidden; }
+  .meta { flex: 1; min-width: 0; }
+  .meta .n { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta .d { color: var(--text3); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 6px; }
   .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
-  .bar.ok i { background: var(--ok); }
-  .bar.err i { background: var(--danger); width: 100%; }
-  .status { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text2); margin-top: 12px; min-height: 20px; }
+  .bar.ok i { background: var(--ok); } .bar.err i { background: var(--danger); width: 100%; }
+  .x { width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 10px; background: transparent; color: var(--text3); flex: none; }
+  .x:active { background: var(--card2); }
+  a.get { width: 42px; height: 42px; border-radius: 12px; background: var(--soft); color: var(--accent); display: grid; place-items: center; flex: none; text-decoration: none; }
+  a.get.done { background: transparent; color: var(--ok); }
+  li.tap { cursor: pointer; }
+
+  .actions { display: grid; gap: 10px; margin-top: 16px; }
+  .status { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--text2); margin-top: 14px; padding: 12px 14px; border-radius: 12px; background: var(--card2); }
   .status.ok { color: var(--ok); } .status.err { color: var(--danger); }
-  .spin { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; flex: none; }
+  .spin { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: s .8s linear infinite; flex: none; }
   @keyframes s { to { transform: rotate(360deg); } }
-  a.dl { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 13px; }
+  .empty { text-align: center; padding: 26px 8px 10px; }
+  .empty .ic { width: 56px; height: 56px; border-radius: 16px; background: var(--card2); color: var(--text3); display: grid; place-items: center; margin: 0 auto 12px; }
+  .hint { color: var(--text3); font-size: 12.5px; text-align: center; margin: 14px 0 0; }
   .hidden { display: none !important; }
-  footer { text-align: center; color: var(--text3); font-size: 12px; margin-top: 24px; }
+  footer { text-align: center; color: var(--text3); font-size: 12px; margin-top: 20px; }
 </style>
 </head>
 <body>
@@ -62,33 +87,74 @@
     <div class="logo" id="logo"></div>
     <div>
       <h1 id="title">NeXFiles</h1>
-      <div class="sub">Transferência local · nada sai da sua rede</div>
+      <div class="sub"><span class="dot" id="dot"></span><span id="conn">Conectando…</span></div>
     </div>
   </header>
 
-  <section class="card">
-    <h2>Enviar para este PC</h2>
-    <p>Os arquivos só são recebidos depois que alguém aceitar no PC.</p>
-    <input type="file" id="pick" multiple class="hidden">
-    <div class="drop" id="drop"><b>Escolher arquivos</b>ou arraste para cá</div>
-    <ul id="up-list"></ul>
-    <div class="status hidden" id="up-status"></div>
-    <div class="row end hidden" id="up-actions">
-      <button class="ghost" id="up-clear">Limpar</button>
-      <button id="up-send">Enviar</button>
+  <nav class="tabs">
+    <button class="tab" id="tab-up" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>
+      Enviar ao PC
+    </button>
+    <button class="tab" id="tab-down" type="button">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg>
+      Baixar do PC <span class="badge hidden" id="down-badge"></span>
+    </button>
+  </nav>
+
+  <!-- Send to the PC -->
+  <section id="pane-up">
+    <div class="card">
+      <h2>Enviar arquivos para <span class="pc">o PC</span></h2>
+      <p class="muted">Escolha os arquivos e toque em Enviar. Eles só chegam depois que alguém aceitar no PC.</p>
+      <input type="file" id="pick" multiple class="hidden">
+      <div class="pick" id="drop" style="margin-top:16px">
+        <div class="ic"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></div>
+        <b>Escolher arquivos</b><span>Fotos, vídeos, documentos…</span>
+      </div>
+      <ul class="files" id="up-list"></ul>
+      <div class="actions hidden" id="up-actions">
+        <button id="up-send" type="button"></button>
+      </div>
+      <div class="status hidden" id="up-status"></div>
     </div>
   </section>
 
-  <section class="card" id="down-card">
-    <h2>Receber deste PC</h2>
-    <p id="down-desc">Quando o PC compartilhar arquivos, eles aparecem aqui.</p>
-    <div class="row hidden" id="down-ask-row"><button id="down-ask">Pedir acesso</button></div>
-    <div class="status hidden" id="down-status"></div>
-    <ul id="down-list"></ul>
-    <div class="row end hidden" id="down-all-row"><button class="ghost" id="down-all">Baixar todos</button></div>
+  <!-- Download from the PC -->
+  <section id="pane-down" class="hidden">
+    <div class="card">
+      <!-- nothing shared -->
+      <div id="d-empty" class="empty">
+        <div class="ic"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></svg></div>
+        <h2>Nada para baixar ainda</h2>
+        <p class="muted">No PC, abra <b>Transferência local</b> e adicione arquivos em <b>Compartilhar</b>. Esta página atualiza sozinha.</p>
+      </div>
+      <!-- shared, no access yet -->
+      <div id="d-ask" class="hidden">
+        <h2 id="d-ask-title"></h2>
+        <p class="muted" id="d-ask-size"></p>
+        <ol class="steps">
+          <li><b>1</b><span>Toque em <strong>Ver arquivos</strong></span></li>
+          <li><b>2</b><span>Confirme no PC <strong class="pc"></strong></span></li>
+          <li><b>3</b><span>Toque em um arquivo para baixar, ou baixe tudo de uma vez</span></li>
+        </ol>
+        <button id="d-ask-btn" type="button">Ver arquivos</button>
+      </div>
+      <!-- access granted -->
+      <div id="d-list" class="hidden">
+        <h2 id="d-list-title"></h2>
+        <p class="muted">Toque em um arquivo para baixar.</p>
+        <div class="actions" id="d-all-row"><a class="btn" id="d-all" href="#" download>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg>
+          <span id="d-all-label">Baixar tudo</span></a></div>
+        <ul class="files" id="down-list"></ul>
+        <p class="hint" id="d-where"></p>
+      </div>
+      <div class="status hidden" id="down-status"></div>
+    </div>
   </section>
 
-  <footer>Mantenha esta página aberta até a transferência terminar.</footer>
+  <footer>Mantenha esta página aberta até a transferência terminar</footer>
 </main>
 <script>
 (() => {
@@ -102,9 +168,16 @@
     do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
     return n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0).replace('.', ',') + ' ' + u[i];
   };
-  const esc = (s) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const plural = (n, one, many) => n === 1 ? `1 ${one}` : `${n} ${many}`;
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const ext = (name) => { const m = /\.([^./]{1,4})$/.exec(name); return m ? m[1] : ''; };
+  const ftype = (name) => `<div class="ft">${esc(ext(name)) || '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3h8l4 4v14H6z"/></svg>'}</div>`;
+  const ICON_DL = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12M6 10l6 6 6-6M4 20h16"/></svg>';
+  const ICON_OK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  const ICON_X = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
   const device = (() => {
-    const ua = navigator.userAgent;
     if (/iPhone/.test(ua)) return 'iPhone';
     if (/iPad/.test(ua)) return 'iPad';
     if (/Android/.test(ua)) { const m = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\sBuild|\))/); return m && m[1].length < 32 ? m[1].trim() : 'Android'; }
@@ -126,19 +199,37 @@
     el.innerHTML = (kind === 'wait' ? '<span class="spin"></span>' : '') + `<span>${esc(text)}</span>`;
   };
 
-  let pcName = 'este PC';
-  let info = { sharing: 0 };
+  let pcName = 'o PC';
+  let info = { sharing: 0, size: 0 };
+  let online = true;
+
+  // ------------------------------------------------------------------ tabs
+  let tab = null, userTab = false;
+  const show = (t, byUser) => {
+    tab = t; if (byUser) userTab = true;
+    $('tab-up').classList.toggle('on', t === 'up');
+    $('tab-down').classList.toggle('on', t === 'down');
+    $('pane-up').classList.toggle('hidden', t !== 'up');
+    $('pane-down').classList.toggle('hidden', t !== 'down');
+  };
+  $('tab-up').onclick = () => show('up', true);
+  $('tab-down').onclick = () => show('down', true);
 
   // ---------------------------------------------------------------- upload
   let files = [];
   let busy = false;
   const renderUp = () => {
     $('up-list').innerHTML = files.map((f, i) => `
-      <li><div class="name"><span>${esc(f.name)}</span><span class="size">${fmt(f.size)}</span></div>
-      <div class="bar" id="ub${i}"><i></i></div></li>`).join('');
+      <li>${ftype(f.name)}<div class="meta"><div class="n">${esc(f.name)}</div><div class="d">${fmt(f.size)}</div>
+      <div class="bar ${busy ? '' : 'hidden'}" id="ub${i}"><i></i></div></div>
+      ${busy ? '' : `<button class="x" type="button" data-i="${i}" aria-label="Remover">${ICON_X}</button>`}</li>`).join('');
+    $('up-list').querySelectorAll('.x').forEach(b => b.onclick = () => { files.splice(+b.dataset.i, 1); renderUp(); });
+    const total = files.reduce((a, f) => a + f.size, 0);
     $('up-actions').classList.toggle('hidden', !files.length);
     $('up-send').disabled = busy || !files.length;
-    $('up-clear').disabled = busy;
+    $('up-send').textContent = busy ? 'Enviando…' : `Enviar ${plural(files.length, 'arquivo', 'arquivos')} · ${fmt(total)}`;
+    $('drop').classList.toggle('hidden', busy);
+    $('drop').querySelector('b').textContent = files.length ? 'Adicionar mais arquivos' : 'Escolher arquivos';
   };
   const addFiles = (list) => {
     if (busy) return;
@@ -151,14 +242,13 @@
   ['dragenter', 'dragover'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.add('hot'); }));
   ['dragleave', 'drop'].forEach(t => $('drop').addEventListener(t, e => { e.preventDefault(); $('drop').classList.remove('hot'); }));
   $('drop').addEventListener('drop', e => addFiles(e.dataTransfer.files));
-  $('up-clear').onclick = () => { files = []; $('up-status').classList.add('hidden'); renderUp(); };
 
   const put = (url, file, bar) => new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open('PUT', url);
     x.upload.onprogress = (e) => { if (e.lengthComputable) bar.style.width = (e.loaded / e.total * 100) + '%'; };
     x.onload = () => x.status === 200 ? resolve() : reject(new Error('erro ' + x.status));
-    x.onerror = () => reject(new Error('conexão perdida'));
+    x.onerror = () => reject(new Error('A conexão com o PC caiu'));
     x.send(file);
   });
 
@@ -168,14 +258,14 @@
     const st = $('up-status');
     try {
       const { id } = await api('POST', '/api/offer', { from: device, files: files.map(f => ({ name: f.name, size: f.size })) });
-      setStatus(st, `Aguardando ${pcName} aceitar…`, 'wait');
+      setStatus(st, `Toque em Aceitar no PC ${pcName}…`, 'wait');
       let token = null;
       for (;;) {
         await sleep(700);
         const s = await api('GET', '/api/offer/' + id);
         if (s.status === 'accepted') { token = s.token; break; }
         if (s.status === 'rejected') throw new Error('O PC recusou os arquivos');
-        if (s.status !== 'pending') throw new Error('O pedido expirou');
+        if (s.status !== 'pending') throw new Error('O pedido expirou. Tente de novo.');
       }
       for (let i = 0; i < files.length; i++) {
         setStatus(st, `Enviando ${i + 1} de ${files.length}…`, 'wait');
@@ -183,10 +273,9 @@
         try { await put(`/api/upload/${id}/${i}?t=${token}`, files[i], bar.firstChild); bar.classList.add('ok'); bar.firstChild.style.width = '100%'; }
         catch (e) { bar.classList.add('err'); throw e; }
       }
-      setStatus(st, files.length === 1 ? 'Arquivo enviado' : `${files.length} arquivos enviados`, 'ok');
+      setStatus(st, files.length === 1 ? 'Pronto! O arquivo chegou no PC.' : `Pronto! ${files.length} arquivos chegaram no PC.`, 'ok');
       files = [];
-      busy = false;
-      $('up-actions').classList.add('hidden');
+      busy = false; renderUp();
     } catch (e) {
       setStatus(st, e.message, 'err');
       busy = false; renderUp();
@@ -196,49 +285,72 @@
   // -------------------------------------------------------------- download
   let accessToken = sessionStorage.getItem('nx-token');
   let asking = false;
+  let listKey = '';
+  const started = new Set();
+  const mode = (m) => ['d-empty', 'd-ask', 'd-list'].forEach(id => $(id).classList.toggle('hidden', id !== m));
+
   const renderDown = async () => {
-    const shared = info.sharing > 0;
-    $('down-desc').textContent = shared
-      ? `${pcName} está compartilhando ${info.sharing === 1 ? '1 arquivo' : info.sharing + ' arquivos'} (${fmt(info.size)}).`
-      : 'Quando o PC compartilhar arquivos, eles aparecem aqui.';
-    if (!shared) {
-      $('down-ask-row').classList.add('hidden'); $('down-list').innerHTML = ''; $('down-all-row').classList.add('hidden');
-      return;
-    }
+    const n = info.sharing;
+    $('down-badge').textContent = n;
+    $('down-badge').classList.toggle('hidden', !n);
+    if (!n) { mode('d-empty'); $('down-status').classList.add('hidden'); return; }
     if (accessToken) {
       try {
         const { files: list } = await api('GET', '/api/files?t=' + accessToken);
-        $('down-ask-row').classList.add('hidden');
+        const key = list.map(f => f.i + f.name + f.size).join('|');
+        mode('d-list');
         $('down-status').classList.add('hidden');
-        $('down-list').innerHTML = list.map(f => `
-          <li><div class="name"><span>${esc(f.name)}</span>
-          <span class="row"><span class="size">${fmt(f.size)}</span>
-          <a class="dl" href="/api/file/${f.i}?t=${accessToken}" download>Baixar</a></span></div></li>`).join('');
-        $('down-all-row').classList.toggle('hidden', list.length < 2);
+        $('d-list-title').textContent = `${plural(list.length, 'arquivo', 'arquivos')} de ${pcName}`;
+        $('d-all-row').classList.toggle('hidden', list.length < 2);
+        $('d-all').href = '/api/zip?t=' + accessToken;
+        $('d-all-label').textContent = `Baixar tudo (.zip) · ${fmt(info.size)}`;
+        $('d-where').textContent = ios
+          ? 'No iPhone, os arquivos ficam no app Arquivos › Downloads.'
+          : 'Os arquivos vão para a pasta Downloads do celular. Acompanhe nas notificações.';
+        if (key !== listKey) {
+          listKey = key;
+          $('down-list').innerHTML = list.map(f => {
+            const parts = f.name.split('/'); const base = parts.pop();
+            const where = parts.length ? parts.join(' › ') + ' · ' : '';
+            const done = started.has(f.i);
+            return `<li class="tap" data-i="${f.i}">${ftype(base)}<div class="meta"><div class="n">${esc(base)}</div>
+              <div class="d">${esc(where)}${fmt(f.size)}<span class="st">${done ? ' · download iniciado' : ''}</span></div></div>
+              <a class="get ${done ? 'done' : ''}" href="/api/file/${f.i}?t=${accessToken}" download="${esc(base)}" aria-label="Baixar ${esc(base)}">${done ? ICON_OK : ICON_DL}</a></li>`;
+          }).join('');
+          $('down-list').querySelectorAll('li.tap').forEach(li => {
+            const a = li.querySelector('a.get');
+            const mark = () => {
+              started.add(+li.dataset.i);
+              a.classList.add('done'); a.innerHTML = ICON_OK;
+              li.querySelector('.st').textContent = ' · download iniciado';
+            };
+            a.addEventListener('click', (e) => { e.stopPropagation(); mark(); });
+            li.addEventListener('click', () => { mark(); a.click(); });
+          });
+        }
         return;
-      } catch { accessToken = null; sessionStorage.removeItem('nx-token'); }
+      } catch { accessToken = null; sessionStorage.removeItem('nx-token'); listKey = ''; }
     }
-    $('down-list').innerHTML = ''; $('down-all-row').classList.add('hidden');
-    $('down-ask-row').classList.toggle('hidden', asking);
+    mode('d-ask');
+    $('d-ask-title').textContent = `${pcName} tem ${plural(n, 'arquivo', 'arquivos')} para você`;
+    $('d-ask-size').textContent = `${fmt(info.size)} no total`;
+    $('d-ask-btn').classList.toggle('hidden', asking);
   };
-  $('down-ask').onclick = async () => {
-    asking = true; $('down-ask-row').classList.add('hidden');
+  $('d-ask-btn').onclick = async () => {
+    asking = true; $('d-ask-btn').classList.add('hidden');
     const st = $('down-status');
     try {
       const { id } = await api('POST', '/api/access', { from: device });
-      setStatus(st, `Aguardando ${pcName} permitir…`, 'wait');
+      setStatus(st, `Toque em Permitir no PC ${pcName}…`, 'wait');
       for (;;) {
         await sleep(700);
         const s = await api('GET', '/api/access/' + id);
         if (s.status === 'accepted') { accessToken = s.token; sessionStorage.setItem('nx-token', s.token); break; }
         if (s.status === 'rejected') throw new Error('O PC recusou o acesso');
-        if (s.status !== 'pending') throw new Error('O pedido expirou');
+        if (s.status !== 'pending') throw new Error('O pedido expirou. Tente de novo.');
       }
       asking = false; await renderDown();
-    } catch (e) { asking = false; setStatus(st, e.message, 'err'); $('down-ask-row').classList.remove('hidden'); }
-  };
-  $('down-all').onclick = async () => {
-    for (const a of document.querySelectorAll('#down-list a.dl')) { a.click(); await sleep(900); }
+    } catch (e) { asking = false; setStatus(st, e.message, 'err'); $('d-ask-btn').classList.remove('hidden'); }
   };
 
   // ------------------------------------------------------------------ info
@@ -247,10 +359,21 @@
       const prev = info.sharing + ':' + info.size;
       info = await api('GET', '/api/info');
       pcName = info.name;
+      online = true;
       $('title').textContent = info.name;
       document.title = info.name + ' · NeXFiles';
-      if (prev !== info.sharing + ':' + info.size || !$('down-list').children.length) await renderDown();
-    } catch {}
+      document.querySelectorAll('.pc').forEach(e => e.textContent = info.name);
+      $('conn').textContent = 'Conectado · nada sai da sua rede';
+      $('dot').classList.remove('off');
+      // Open on "Baixar" when the PC is sharing something (until the user picks a tab).
+      if (!userTab) show(info.sharing > 0 ? 'down' : 'up');
+      if (prev !== info.sharing + ':' + info.size || tab === 'down') await renderDown();
+    } catch {
+      online = false;
+      $('conn').textContent = 'Sem conexão com o PC';
+      $('dot').classList.add('off');
+      if (!tab) show('up');
+    }
     setTimeout(poll, 3000);
   };
   renderUp();

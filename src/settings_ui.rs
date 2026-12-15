@@ -363,6 +363,30 @@ fn view(app: &mut App, ui: &mut Ui) {
     });
     divider(app, ui);
     toggle_row(app, ui, "Mostrar itens ocultos", "Ctrl+H", |s| &mut s.show_hidden);
+    // Sub-option: only matters while hidden items are shown.
+    {
+        let (pal, ty) = (app.pal.clone(), app.ty);
+        let on = app.settings.show_hidden;
+        let v = &mut app.settings.hide_protected;
+        ui.horizontal(|ui| {
+            ui.add_space(sp::S3);
+            ui.vertical(|ui| {
+                ui.add_enabled_ui(on, |ui| {
+                    widgets::setting_row(
+                        ui,
+                        &pal,
+                        ty,
+                        "Ocultar arquivos protegidos do sistema operacional (recomendado)",
+                        "Desative para ver todos os itens ocultos, inclusive os do Windows",
+                        |ui| {
+                            widgets::toggle(ui, &pal, v);
+                        },
+                    );
+                });
+            });
+        });
+        divider(app, ui);
+    }
     toggle_row(app, ui, "Mostrar extensões de arquivo", "", |s| &mut s.show_extensions);
     toggle_row(app, ui, "Pastas primeiro", "", |s| &mut s.folders_first);
     toggle_row(app, ui, "Barra lateral", "", |s| &mut s.show_sidebar);

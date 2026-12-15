@@ -1,11 +1,13 @@
 //! PDF pages for the preview pane, rendered by Windows (`Windows.Data.Pdf`).
 //!
-//! One worker thread per open document keeps the `PdfDocument` and renders
-//! pages on request at the width the pane needs.
+//! Each open document lives in a helper process (see `host`), which keeps the
+//! `PdfDocument` and renders pages on request at the width the pane needs.
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
+
+use crate::host::{self, Buf, Cur, Helper};
 
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
@@ -26,7 +28,7 @@ enum Msg {
 
 pub struct Pdf {
     pub path: PathBuf,
-    tx: Sender<(u32, u32)>,
+    helper: Option<Helper>,
     rx: Receiver<Msg>,
     pub pages: Option<u32>,
     pub page: u32,
@@ -38,11 +40,47 @@ pub struct Pdf {
 
 impl Pdf {
     pub fn open(path: &Path, ctx: &egui::Context) -> Self {
-        let (tx, req_rx) = channel::<(u32, u32)>();
-        let (msg_tx, rx) = channel();
-        let (p, c) = (path.to_path_buf(), ctx.clone());
-        let _ = std::thread::Builder::new().name("pdf".into()).spawn(move || worker(&p, &c, req_rx, msg_tx));
-        Self { path: path.to_path_buf(), tx, rx, pages: None, page: 0, error: None, asked: None, tex: None }
+        let (tx, rx) = channel();
+        let helper = match Helper::spawn("--nx-pdf", path, &[]) {
+            Some((h, mut out)) => {
+                let c = ctx.clone();
+                let _ = std::thread::Builder::new().name("pdf".into()).spawn(move || {
+                    let mut failed = false;
+                    while let Some((tag, data)) = host::read_msg(&mut out) {
+                        let mut cur = Cur(&data);
+                        let msg = match tag {
+                            T_OPENED => Msg::Opened(cur.u32().unwrap_or(0)),
+                            T_PAGE => {
+                                let (Some(p), Some(w), Some(iw), Some(ih)) = (cur.u32(), cur.u32(), cur.u32(), cur.u32()) else { break };
+                                if cur.rest().len() != (iw * ih * 4) as usize {
+                                    break;
+                                }
+                                Msg::Page(p, w, ColorImage::from_rgba_premultiplied([iw as usize, ih as usize], cur.rest()))
+                            }
+                            _ => {
+                                failed = true;
+                                Msg::Failed(String::from_utf8_lossy(&data).into_owned())
+                            }
+                        };
+                        if tx.send(msg).is_err() {
+                            return;
+                        }
+                        c.request_repaint();
+                    }
+                    // The helper is gone (crashed, or we closed it).
+                    if !failed {
+                        let _ = tx.send(Msg::Failed("Não foi possível abrir o PDF".into()));
+                        c.request_repaint();
+                    }
+                });
+                Some(h)
+            }
+            None => {
+                let _ = tx.send(Msg::Failed("Não foi possível abrir o PDF".into()));
+                None
+            }
+        };
+        Self { path: path.to_path_buf(), helper, rx, pages: None, page: 0, error: None, asked: None, tex: None }
     }
 
     /// The current page at about `width` px (the closest rendering meanwhile).
@@ -59,10 +97,12 @@ impl Pdf {
             }
         }
         // Widths are rounded so dragging the splitter doesn't re-render every pixel.
-        let width = width.clamp(64, 2400).div_ceil(128) * 128;
+        let width = width.clamp(64, 1600).div_ceil(128) * 128;
         if self.pages.is_some() && self.asked != Some((self.page, width)) {
             self.asked = Some((self.page, width));
-            let _ = self.tx.send((self.page, width));
+            if let Some(h) = &mut self.helper {
+                h.send(&format!("{} {}", self.page, width));
+            }
         }
         match &self.tex {
             Some((t, p, _, s)) if *p == self.page => Some((t.id(), *s)),
@@ -77,12 +117,20 @@ impl Pdf {
     }
 }
 
-fn worker(path: &Path, ctx: &egui::Context, rx: Receiver<(u32, u32)>, tx: Sender<Msg>) {
+const T_OPENED: u8 = 1;
+const T_PAGE: u8 = 2;
+const T_FAILED: u8 = 3;
+
+/// Helper process: `--nx-pdf <file>`, then "page width" lines on stdin.
+pub fn host_main(args: &[String]) -> i32 {
+    let Some(path) = args.first() else { return 2 };
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    let requests = host::requests();
+    let mut out = std::io::stdout().lock();
     let doc = (|| -> windows::core::Result<PdfDocument> {
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.join()?;
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_str()))?.join()?;
         PdfDocument::LoadFromFileAsync(&file)?.join()
     })();
     let doc = match doc {
@@ -90,31 +138,33 @@ fn worker(path: &Path, ctx: &egui::Context, rx: Receiver<(u32, u32)>, tx: Sender
         Err(e) => {
             // 0x8007052B: wrong password
             let msg = if e.code().0 as u32 == 0x8007_052B { "PDF protegido por senha" } else { "Não foi possível abrir o PDF" };
-            let _ = tx.send(Msg::Failed(msg.into()));
-            ctx.request_repaint();
-            return;
+            let _ = host::write_msg(&mut out, T_FAILED, msg.as_bytes());
+            return 0;
         }
     };
-    let _ = tx.send(Msg::Opened(doc.PageCount().unwrap_or(0)));
-    ctx.request_repaint();
-    while let Ok(mut req) = rx.recv() {
+    if host::write_msg(&mut out, T_OPENED, &Buf::default().u32(doc.PageCount().unwrap_or(0)).0).is_err() {
+        return 0;
+    }
+    while let Ok(mut req) = requests.recv() {
         // Only the newest request matters.
-        while let Ok(r) = rx.try_recv() {
+        while let Ok(r) = requests.try_recv() {
             req = r;
         }
-        let (page, width) = req;
-        match render(&doc, page, width) {
+        let mut it = req.split_whitespace().map(|v| v.parse::<u32>().ok());
+        let (Some(Some(page)), Some(Some(width))) = (it.next(), it.next()) else { continue };
+        let sent = match render(&doc, page, width.clamp(16, 4096)) {
             Some(img) => {
-                if tx.send(Msg::Page(page, width, img)).is_err() {
-                    return;
-                }
+                let [w, h] = img.resolution();
+                let payload = Buf::default().u32(page).u32(width).u32(w as u32).u32(h as u32).bytes(img.as_raw()).0;
+                host::write_msg(&mut out, T_PAGE, &payload)
             }
-            None => {
-                let _ = tx.send(Msg::Failed("Não foi possível exibir esta página".into()));
-            }
+            None => host::write_msg(&mut out, T_FAILED, "Não foi possível exibir esta página".as_bytes()),
+        };
+        if sent.is_err() {
+            break;
         }
-        ctx.request_repaint();
     }
+    0
 }
 
 fn render(doc: &PdfDocument, page: u32, width: u32) -> Option<ColorImage> {

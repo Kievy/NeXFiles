@@ -501,9 +501,11 @@ pub fn recycle_bin_info() -> (u64, u64) {
     }
 }
 
-pub fn empty_recycle_bin(hwnd: Hwnd) -> Result<(), String> {
-    // SHERB_NOCONFIRMATION: we already asked.
-    unsafe { SHEmptyRecycleBinW(Some(hwnd.get()), PCWSTR::null(), 0x1) }.map_err(|e| e.message())
+/// Empty the bin without any shell UI (SHERB_NOCONFIRMATION | NOPROGRESSUI | NOSOUND).
+pub fn empty_recycle_bin_quiet() {
+    unsafe {
+        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0x1 | 0x2 | 0x4);
+    }
 }
 
 /// Let Windows page out what we aren't using (called when minimized).

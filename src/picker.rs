@@ -13,6 +13,8 @@ pub enum PickFor {
     Extract(PathBuf),
     /// Some entries of an archive (paths inside it).
     ExtractItems(PathBuf, Vec<String>),
+    /// Folder LAN transfers are saved to (reopens the LAN panel).
+    LanDest,
 }
 
 pub struct FolderPick {
@@ -100,7 +102,7 @@ impl App {
                     let mut v: Vec<(String, PathBuf)> = d
                         .entries
                         .iter()
-                        .filter(|e| e.is_dir && (self.settings.show_hidden || !e.hidden))
+                        .filter(|e| e.is_dir && e.visible(self.settings.show_hidden, self.settings.hide_protected))
                         .map(|e| (e.name.clone(), e.path.clone()))
                         .collect();
                     v.sort_by_key(|(n, _)| n.to_lowercase());
@@ -327,12 +329,18 @@ impl App {
                 match fp.for_ {
                     PickFor::Extract(archive) => self.extract(archive, Some(dest)),
                     PickFor::ExtractItems(archive, items) => self.extract_items(archive, items, dest),
+                    PickFor::LanDest => {
+                        self.settings.lan_dest = Some(dest);
+                        self.lan_open = true;
+                    }
                 }
             }
             return;
         }
         if !close {
             self.folder_pick = Some(fp);
+        } else if matches!(fp.for_, PickFor::LanDest) {
+            self.lan_open = true;
         }
     }
 }

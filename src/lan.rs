@@ -309,6 +309,14 @@ impl Lan {
         }
     }
 
+    /// Take one file off the shared list.
+    pub fn remove_shared(&self, idx: usize) {
+        let mut st = self.state.lock().unwrap();
+        if idx < st.shared.len() {
+            st.shared.remove(idx);
+        }
+    }
+
     pub fn clear_finished(&self) {
         let mut st = self.state.lock().unwrap();
         st.incoming.retain(|r| r.status.is_open());
@@ -612,9 +620,55 @@ fn handle(mut req: tiny_http::Request, st: &Arc<Mutex<State>>, ctx: &egui::Conte
                 None => err(404, "arquivo indisponível"),
             }
         }
+        (Method::Get, ["api", "zip"]) => {
+            let files = {
+                let mut s = st.lock().unwrap();
+                let tok = q.get("t").cloned();
+                if access_ok(&s, tok.as_ref(), ip) {
+                    if let Some(a) = s.access.iter_mut().find(|a| Some(&a.token) == tok.as_ref()) {
+                        a.downloads += 1;
+                    }
+                    ctx.request_repaint();
+                    Some(s.shared.clone())
+                } else {
+                    None
+                }
+            };
+            match files.filter(|f| !f.is_empty()) {
+                Some(files) => zip_response(&me.name, files),
+                None => err(403, "sem permissão"),
+            }
+        }
         _ => err(404, "não encontrado"),
     };
     let _ = req.respond(resp);
+}
+
+/// Every shared file in one .zip, streamed as it's written (stored, not
+/// compressed: photos and videos don't shrink, and phones get it sooner).
+fn zip_response(pc: &str, files: Vec<SharedFile>) -> Resp {
+    let Ok((reader, writer)) = std::io::pipe() else { return err(500, "erro interno") };
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new_stream(std::io::BufWriter::with_capacity(256 << 10, writer));
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
+        for f in &files {
+            let Ok(mut h) = std::fs::File::open(&f.path) else { continue };
+            if z.start_file(f.name.as_str(), opts).is_err() || std::io::copy(&mut h, &mut z).is_err() {
+                return;
+            }
+        }
+        if let Ok(mut w) = z.finish() {
+            let _ = w.flush();
+        }
+    });
+    let base = format!("Arquivos de {pc}.zip");
+    let disp = format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", ascii_name(&base), pct(&base));
+    let headers = vec![
+        tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/zip"[..]).unwrap(),
+        tiny_http::Header::from_bytes(&b"Content-Disposition"[..], disp.as_bytes()).unwrap(),
+    ];
+    tiny_http::Response::new(tiny_http::StatusCode(200), headers, Box::new(reader) as Box<dyn Read + Send>, None, None)
 }
 
 fn access_ok(s: &State, tok: Option<&String>, ip: IpAddr) -> bool {

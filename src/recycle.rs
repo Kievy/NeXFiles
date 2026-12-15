@@ -98,20 +98,45 @@ pub fn restore(items: &[Item]) -> Result<Vec<PathBuf>, String> {
     if errors.is_empty() { Ok(done) } else { Err(errors.join("\n")) }
 }
 
-/// Delete items for good.
-pub fn purge(items: &[Item]) -> Result<(), String> {
+/// Delete items for good, reporting progress on `job`.
+pub fn purge(items: &[Item], job: &crate::jobs::Job) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let total = items.len() as u64;
+    job.items_total.store(total, Ordering::Relaxed);
+    job.set(0, total);
     let mut errors = Vec::new();
-    for it in items {
+    let mut done = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        if job.cancelled() {
+            notify_changed(&done);
+            return Err("Cancelado".into());
+        }
+        job.set_current(&it.name());
         let r = if it.data.is_dir() { remove_dir_force(&it.data) } else { remove_file_force(&it.data) };
         match r {
             Ok(()) => {
                 let _ = std::fs::remove_file(&it.info);
+                done.push(it.clone());
             }
             Err(e) => errors.push(format!("{}: {}", it.name(), crate::fsmodel::io_message(&e))),
         }
+        job.items_done.store(i as u64 + 1, Ordering::Relaxed);
+        job.set(i as u64 + 1, total);
     }
     notify_changed(items);
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+}
+
+/// Empty the whole bin with our own progress (no Explorer dialog).
+pub fn empty(job: &crate::jobs::Job) -> Result<(), String> {
+    let items = list();
+    let r = purge(&items, job);
+    if r.is_ok() {
+        // Whatever we couldn't read as $I/$R pairs, and the shell's own
+        // "bin is empty" state: silently (no confirmation, progress or sound).
+        crate::shell::empty_recycle_bin_quiet();
+    }
+    r
 }
 
 fn remove_file_force(p: &Path) -> std::io::Result<()> {

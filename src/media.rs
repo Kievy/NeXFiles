@@ -2,18 +2,28 @@
 //!
 //! Videos and audio go through the Media Foundation *Media Engine* (the same
 //! engine behind the Windows media apps), so every codec the system has works
-//! and audio output comes for free. It runs in frame-server mode on its own
-//! thread: frames are copied into a WIC bitmap, scaled to what the pane shows,
-//! and handed to the UI as RGBA. GIFs are decoded and composited with WIC.
+//! and audio output comes for free. It runs in frame-server mode inside a
+//! helper process (see `host`), decoding on the GPU when it can: frames are
+//! scaled to what the pane shows and sent to the UI as RGBA. GIFs are decoded
+//! and composited with WIC in-process.
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+
+use crate::host::{self, Buf, Cur, Helper};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppRGBA, IWICBitmapSource,
     IWICImagingFactory, IWICMetadataQueryReader, IWICPalette, WICBitmapCacheOnLoad, WICBitmapDitherTypeNone,
@@ -21,13 +31,13 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineNotify,
-    IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB,
+    IMFDXGIDeviceManager, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MFCreateDXGIDeviceManager, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB,
     MFCreateAttributes, MFSTARTUP_FULL, MFShutdown, MFStartup,
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Variant::{VT_UI1, VT_UI2, VT_UI4};
-use windows::core::{BSTR, PCWSTR, implement};
+use windows::core::{BSTR, Interface, PCWSTR, implement};
 
 /// Formats the Media Engine plays here.
 pub fn is_playable(ext: &str) -> bool {
@@ -69,7 +79,35 @@ enum Cmd {
     Play,
     Pause,
     Mute(bool),
+    Volume(f64),
     Seek(f64),
+    MaxPx(u32),
+}
+
+impl Cmd {
+    fn line(&self) -> String {
+        match self {
+            Cmd::Play => "play".into(),
+            Cmd::Pause => "pause".into(),
+            Cmd::Mute(m) => format!("mute {}", *m as u8),
+            Cmd::Volume(v) => format!("vol {v}"),
+            Cmd::Seek(t) => format!("seek {t}"),
+            Cmd::MaxPx(p) => format!("max {p}"),
+        }
+    }
+
+    fn parse(line: &str) -> Option<Cmd> {
+        let (verb, arg) = line.split_once(' ').unwrap_or((line, ""));
+        Some(match verb {
+            "play" => Cmd::Play,
+            "pause" => Cmd::Pause,
+            "mute" => Cmd::Mute(arg == "1"),
+            "vol" => Cmd::Volume(arg.parse().ok()?),
+            "seek" => Cmd::Seek(arg.parse().ok()?),
+            "max" => Cmd::MaxPx(arg.parse().ok()?),
+            _ => return None,
+        })
+    }
 }
 
 struct Shared {
@@ -83,7 +121,10 @@ struct Shared {
 pub struct Player {
     pub path: PathBuf,
     shared: Arc<Shared>,
-    tx: Sender<Cmd>,
+    helper: Option<Helper>,
+    /// In-process engine (tests).
+    #[cfg(test)]
+    local: Option<Sender<Cmd>>,
     tex: Option<(TextureHandle, [usize; 2])>,
     /// Position shown while a seek is in flight (no jumping back).
     seek_to: Option<(f64, Instant)>,
@@ -102,23 +143,90 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
 }
 
 impl Player {
-    pub fn new(path: &Path, ctx: &egui::Context, muted: bool, max_px: u32) -> Self {
-        let shared = Arc::new(Shared {
+    pub fn new(path: &Path, ctx: &egui::Context, muted: bool, volume: f32, max_px: u32) -> Self {
+        let shared = Self::shared(muted, max_px);
+        let extra = [(muted as u8).to_string(), volume.clamp(0.0, 1.0).to_string(), max_px.max(64).to_string()];
+        let helper = match Helper::spawn("--nx-media", path, &extra) {
+            Some((h, mut out)) => {
+                let (s, c) = (shared.clone(), ctx.clone());
+                let _ = std::thread::Builder::new().name("media".into()).spawn(move || {
+                    while let Some((tag, data)) = host::read_msg(&mut out) {
+                        match tag {
+                            T_STATUS => {
+                                if let Some(st) = decode_status(&data) {
+                                    *s.status.lock().unwrap() = st;
+                                }
+                            }
+                            T_FRAME => {
+                                let mut cur = Cur(&data);
+                                let (Some(w), Some(h)) = (cur.u32(), cur.u32()) else { break };
+                                if cur.rest().len() == (w * h * 4) as usize {
+                                    *s.frame.lock().unwrap() = Some(ColorImage::from_rgba_premultiplied([w as usize, h as usize], cur.rest()));
+                                }
+                            }
+                            _ => {}
+                        }
+                        c.request_repaint();
+                    }
+                    // The helper ended without saying why: it crashed (a codec, usually).
+                    if !s.quit.load(Ordering::Relaxed) {
+                        let mut st = s.status.lock().unwrap();
+                        if st.error.is_none() {
+                            st.error = Some("Não foi possível reproduzir este arquivo".into());
+                        }
+                        c.request_repaint();
+                    }
+                });
+                Some(h)
+            }
+            None => {
+                shared.status.lock().unwrap().error = Some("Não foi possível reproduzir este arquivo".into());
+                None
+            }
+        };
+        Self {
+            path: path.to_path_buf(),
+            shared,
+            helper,
+            #[cfg(test)]
+            local: None,
+            tex: None,
+            seek_to: None,
+        }
+    }
+
+    fn shared(muted: bool, max_px: u32) -> Arc<Shared> {
+        Arc::new(Shared {
             status: Mutex::new(Status { paused: false, muted, ..Default::default() }),
             frame: Mutex::new(None),
             quit: AtomicBool::new(false),
             max_px: AtomicU32::new(max_px.max(64)),
-        });
+        })
+    }
+
+    /// The engine on a thread of this process (tests can't spawn the helper).
+    #[cfg(test)]
+    fn new_local(path: &Path, ctx: &egui::Context, muted: bool, max_px: u32) -> Self {
+        let shared = Self::shared(muted, max_px);
         let (tx, rx) = channel();
         let (p, s, c) = (path.to_path_buf(), shared.clone(), ctx.clone());
-        let _ = std::thread::Builder::new().name("media".into()).spawn(move || {
-            if let Err(e) = run(&p, &s, &c, rx, muted) {
-                let msg = if e.is_empty() { "Não foi possível reproduzir este arquivo".to_string() } else { e };
-                s.status.lock().unwrap().error = Some(msg);
+        let _ = std::thread::spawn(move || {
+            if let Err(e) = run(&p, &s, &c, rx, muted, 1.0) {
+                s.status.lock().unwrap().error = Some(if e.is_empty() { "erro".into() } else { e });
             }
-            c.request_repaint();
         });
-        Self { path: path.to_path_buf(), shared, tx, tex: None, seek_to: None }
+        Self { path: path.to_path_buf(), shared, helper: None, local: Some(tx), tex: None, seek_to: None }
+    }
+
+    fn send(&mut self, cmd: Cmd) {
+        #[cfg(test)]
+        if let Some(tx) = &self.local {
+            let _ = tx.send(cmd);
+            return;
+        }
+        if let Some(h) = &mut self.helper {
+            h.send(&cmd.line());
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -131,8 +239,11 @@ impl Player {
         st
     }
 
-    pub fn set_max_px(&self, px: u32) {
-        self.shared.max_px.store(px.max(64), Ordering::Relaxed);
+    pub fn set_max_px(&mut self, px: u32) {
+        let px = px.max(64);
+        if self.shared.max_px.swap(px, Ordering::Relaxed) != px {
+            self.send(Cmd::MaxPx(px));
+        }
     }
 
     /// The latest frame (uploaded when a new one arrived).
@@ -151,14 +262,14 @@ impl Player {
     }
 
     pub fn play(&mut self) {
-        let _ = self.tx.send(Cmd::Play);
+        self.send(Cmd::Play);
         let mut st = self.shared.status.lock().unwrap();
         st.paused = false;
         st.ended = false;
     }
 
     pub fn pause(&mut self) {
-        let _ = self.tx.send(Cmd::Pause);
+        self.send(Cmd::Pause);
         self.shared.status.lock().unwrap().paused = true;
     }
 
@@ -168,12 +279,17 @@ impl Player {
     }
 
     pub fn set_muted(&mut self, m: bool) {
-        let _ = self.tx.send(Cmd::Mute(m));
+        self.send(Cmd::Mute(m));
         self.shared.status.lock().unwrap().muted = m;
     }
 
+    /// 0.0 ..= 1.0
+    pub fn set_volume(&mut self, v: f32) {
+        self.send(Cmd::Volume(v.clamp(0.0, 1.0) as f64));
+    }
+
     pub fn seek(&mut self, secs: f64) {
-        let _ = self.tx.send(Cmd::Seek(secs));
+        self.send(Cmd::Seek(secs));
         self.seek_to = Some((secs, Instant::now()));
     }
 }
@@ -184,22 +300,128 @@ impl Drop for Player {
     }
 }
 
+const T_STATUS: u8 = 1;
+const T_FRAME: u8 = 2;
+
+fn encode_status(st: &Status) -> Vec<u8> {
+    let flags = st.ready as u32 | (st.paused as u32) << 1 | (st.muted as u32) << 2 | (st.ended as u32) << 3 | (st.has_video as u32) << 4;
+    let b = Buf::default().u32(flags).f64(st.duration).f64(st.position).u32(st.size[0]).u32(st.size[1]);
+    b.bytes(st.error.as_deref().unwrap_or("").as_bytes()).0
+}
+
+fn decode_status(data: &[u8]) -> Option<Status> {
+    let mut c = Cur(data);
+    let flags = c.u32()?;
+    let (duration, position, w, h) = (c.f64()?, c.f64()?, c.u32()?, c.u32()?);
+    let err = String::from_utf8_lossy(c.rest()).into_owned();
+    Some(Status {
+        ready: flags & 1 != 0,
+        paused: flags & 2 != 0,
+        muted: flags & 4 != 0,
+        ended: flags & 8 != 0,
+        has_video: flags & 16 != 0,
+        duration,
+        position,
+        size: [w, h],
+        error: (!err.is_empty()).then_some(err),
+    })
+}
+
+/// Helper process: `--nx-media <file> <muted 0|1> <volume> <max_px>`, then
+/// commands on stdin; status and frames go to stdout.
+pub fn host_main(args: &[String]) -> i32 {
+    let Some(path) = args.first().map(PathBuf::from) else { return 2 };
+    let muted = args.get(1).is_some_and(|m| m == "1");
+    let volume: f32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let max_px: u32 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(640);
+    let shared = Player::shared(muted, max_px);
+    let (tx, rx) = channel();
+    let lines = host::requests();
+    std::thread::spawn(move || {
+        for l in lines {
+            if let Some(c) = Cmd::parse(&l) {
+                if tx.send(c).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let done = Arc::new(AtomicBool::new(false));
+    {
+        let (s, d) = (shared.clone(), done.clone());
+        std::thread::spawn(move || {
+            // No UI in this process: repaint requests go nowhere.
+            let ctx = egui::Context::default();
+            if let Err(e) = run(&path, &s, &ctx, rx, muted, volume) {
+                let msg = if e.is_empty() { "Não foi possível reproduzir este arquivo".to_string() } else { e };
+                s.status.lock().unwrap().error = Some(msg);
+            }
+            d.store(true, Ordering::Relaxed);
+        });
+    }
+    let mut out = std::io::stdout().lock();
+    let mut last = Vec::new();
+    let mut last_at = Instant::now();
+    loop {
+        let finished = done.load(Ordering::Relaxed);
+        // Only the newest frame is sent: a slow reader just skips frames.
+        let frame = shared.frame.lock().unwrap().take();
+        if let Some(img) = frame {
+            let [w, h] = img.resolution();
+            let payload = Buf::default().u32(w as u32).u32(h as u32).bytes(img.as_raw()).0;
+            if host::write_msg(&mut out, T_FRAME, &payload).is_err() {
+                return 0;
+            }
+        }
+        let st = encode_status(&shared.status.lock().unwrap());
+        if st != last || last_at.elapsed() > Duration::from_millis(500) {
+            if host::write_msg(&mut out, T_STATUS, &st).is_err() {
+                return 0;
+            }
+            last = st;
+            last_at = Instant::now();
+        }
+        if finished {
+            return 0;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
 fn hr(e: windows::core::Error) -> String {
     let _ = e;
     String::new()
 }
 
-fn run(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Receiver<Cmd>, muted: bool) -> Result<(), String> {
+fn run(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Receiver<Cmd>, muted: bool, volume: f32) -> Result<(), String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(hr)?;
-        let r = play_loop(path, shared, ctx, rx, muted);
+        let soft = std::env::var_os("NX_SOFTWARE_VIDEO").is_some();
+        let mut r = play_loop(path, shared, ctx, &rx, muted, volume, !soft);
+        // Some drivers refuse hardware decoding: try again in software.
+        if r.is_err() && !soft && !shared.status.lock().unwrap().ready && !shared.quit.load(Ordering::Relaxed) {
+            r = play_loop(path, shared, ctx, &rx, muted, volume, false);
+        } else if r.as_ref().is_err_and(|e| e == GPU_FAILED) {
+            r = play_loop(path, shared, ctx, &rx, muted, volume, false);
+        }
         let _ = MFShutdown();
         r
     }
 }
 
-unsafe fn play_loop(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Receiver<Cmd>, muted: bool) -> Result<(), String> {
+/// Hardware decoding plays but no frame can be read back.
+const GPU_FAILED: &str = "gpu";
+
+unsafe fn play_loop(
+    path: &Path,
+    shared: &Shared,
+    ctx: &egui::Context,
+    rx: &Receiver<Cmd>,
+    muted: bool,
+    volume: f32,
+    use_gpu: bool,
+) -> Result<(), String> {
     unsafe {
         let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_ALL).map_err(hr)?;
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(hr)?;
@@ -210,14 +432,21 @@ unsafe fn play_loop(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Recei
         attrs.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify).map_err(hr)?;
         // DXGI_FORMAT_B8G8R8A8_UNORM
         attrs.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, 87).map_err(hr)?;
+        // Hardware decoding keeps the decoder's frame pool in video memory
+        // (software decoding of a 1080p stream costs ~150 MB of RAM).
+        let gpu = if use_gpu { Gpu::new() } else { None };
+        let (mut gpu_frames, mut gpu_misses) = (0u32, 0u32);
+        if let Some(g) = &gpu {
+            attrs.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &g.manager).map_err(hr)?;
+        }
         let engine: IMFMediaEngine = factory.CreateInstance(0, &attrs).map_err(hr)?;
         let _ = engine.SetMuted(muted);
+        let _ = engine.SetVolume(volume.clamp(0.0, 1.0) as f64);
         engine.SetSource(&BSTR::from(path.to_string_lossy().as_ref())).map_err(hr)?;
         let _ = engine.Play();
 
         let mut last_pts = i64::MIN;
         let mut bitmap: Option<(windows::Win32::Graphics::Imaging::IWICBitmap, u32, u32)> = None;
-        let mut buf: Vec<u8> = Vec::new();
         let mut last_status = Instant::now() - Duration::from_secs(1);
         while !shared.quit.load(Ordering::Relaxed) {
             for cmd in rx.try_iter() {
@@ -230,7 +459,12 @@ unsafe fn play_loop(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Recei
                     }
                     Cmd::Pause => engine.Pause(),
                     Cmd::Mute(m) => engine.SetMuted(m),
+                    Cmd::Volume(v) => engine.SetVolume(v),
                     Cmd::Seek(t) => engine.SetCurrentTime(t),
+                    Cmd::MaxPx(p) => {
+                        shared.max_px.store(p.max(64), Ordering::Relaxed);
+                        Ok(())
+                    }
                 };
             }
             if let Ok(err) = engine.GetError() {
@@ -258,19 +492,33 @@ unsafe fn play_loop(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Recei
                             let max = shared.max_px.load(Ordering::Relaxed) as f32;
                             let scale = (max / vw.max(vh) as f32).min(1.0);
                             let (w, h) = (((vw as f32 * scale) as u32).max(2), ((vh as f32 * scale) as u32).max(2));
-                            if bitmap.as_ref().is_none_or(|b| b.1 != w || b.2 != h) {
-                                bitmap = wic
-                                    .CreateBitmap(w, h, &GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad)
-                                    .ok()
-                                    .map(|b| (b, w, h));
-                            }
-                            if let Some((bmp, w, h)) = &bitmap {
-                                let dst = RECT { left: 0, top: 0, right: *w as i32, bottom: *h as i32 };
-                                let black = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
-                                if engine.TransferVideoFrame(bmp, None, &dst, Some(&black)).is_ok() {
-                                    if let Some(img) = read_bgra(bmp, *w, *h, &mut buf) {
-                                        *shared.frame.lock().unwrap() = Some(img);
-                                        new_frame = true;
+                            let dst = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+                            let black = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+                            if let Some(g) = &gpu {
+                                if let Some(img) = g.transfer(&engine, w, h, &dst, &black) {
+                                    *shared.frame.lock().unwrap() = Some(img);
+                                    new_frame = true;
+                                    gpu_frames += 1;
+                                } else {
+                                    gpu_misses += 1;
+                                    if gpu_frames == 0 && gpu_misses >= 20 {
+                                        let _ = engine.Shutdown();
+                                        return Err(GPU_FAILED.into());
+                                    }
+                                }
+                            } else {
+                                if bitmap.as_ref().is_none_or(|b| b.1 != w || b.2 != h) {
+                                    bitmap = wic
+                                        .CreateBitmap(w, h, &GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad)
+                                        .ok()
+                                        .map(|b| (b, w, h));
+                                }
+                                if let Some((bmp, _, _)) = &bitmap {
+                                    if engine.TransferVideoFrame(bmp, None, &dst, Some(&black)).is_ok() {
+                                        if let Some(img) = read_bgra(bmp, w, h) {
+                                            *shared.frame.lock().unwrap() = Some(img);
+                                            new_frame = true;
+                                        }
                                     }
                                 }
                             }
@@ -304,7 +552,88 @@ unsafe fn play_loop(path: &Path, shared: &Shared, ctx: &egui::Context, rx: Recei
     }
 }
 
-unsafe fn read_bgra(bmp: &windows::Win32::Graphics::Imaging::IWICBitmap, w: u32, h: u32, buf: &mut Vec<u8>) -> Option<ColorImage> {
+/// D3D11 device shared with the Media Engine for hardware decoding, plus the
+/// textures frames are scaled into and read back from.
+struct Gpu {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    manager: IMFDXGIDeviceManager,
+    targets: std::cell::RefCell<Option<(ID3D11Texture2D, ID3D11Texture2D, u32, u32)>>,
+}
+
+impl Gpu {
+    fn new() -> Option<Self> {
+        unsafe {
+            let mut device = None;
+            let mut context = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .ok()?;
+            let (device, context) = (device?, context?);
+            let mt: ID3D11Multithread = context.cast().ok()?;
+            let _ = mt.SetMultithreadProtected(true);
+            let mut token = 0u32;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
+            let manager = manager?;
+            manager.ResetDevice(&device, token).ok()?;
+            Some(Self { device, context, manager, targets: Default::default() })
+        }
+    }
+
+    fn transfer(&self, engine: &IMFMediaEngine, w: u32, h: u32, dst: &RECT, border: &MFARGB) -> Option<ColorImage> {
+        unsafe {
+            let mut targets = self.targets.borrow_mut();
+            if targets.as_ref().is_none_or(|t| t.2 != w || t.3 != h) {
+                let mut desc = D3D11_TEXTURE2D_DESC {
+                    Width: w,
+                    Height: h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex = None;
+                self.device.CreateTexture2D(&desc, None, Some(&mut tex)).ok()?;
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.BindFlags = 0;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                let mut staging = None;
+                self.device.CreateTexture2D(&desc, None, Some(&mut staging)).ok()?;
+                *targets = Some((tex?, staging?, w, h));
+            }
+            let (tex, staging, _, _) = targets.as_ref()?;
+            engine.TransferVideoFrame(tex, None, dst, Some(border)).ok()?;
+            self.context.CopyResource(staging, tex);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map)).ok()?;
+            let pitch = map.RowPitch as usize;
+            let data = std::slice::from_raw_parts(map.pData as *const u8, pitch * h as usize);
+            let mut pixels = Vec::with_capacity((w * h) as usize);
+            for y in 0..h as usize {
+                let row = &data[y * pitch..y * pitch + w as usize * 4];
+                pixels.extend(row.chunks_exact(4).map(|px| egui::Color32::from_rgb(px[2], px[1], px[0])));
+            }
+            self.context.Unmap(staging, 0);
+            Some(ColorImage::new([w as usize, h as usize], pixels))
+        }
+    }
+}
+
+unsafe fn read_bgra(bmp: &windows::Win32::Graphics::Imaging::IWICBitmap, w: u32, h: u32) -> Option<ColorImage> {
     unsafe {
         let rect = WICRect { X: 0, Y: 0, Width: w as i32, Height: h as i32 };
         let lock = bmp.Lock(&rect, WICBitmapLockRead.0 as u32).ok()?;
@@ -316,15 +645,12 @@ unsafe fn read_bgra(bmp: &windows::Win32::Graphics::Imaging::IWICBitmap, w: u32,
             return None;
         }
         let data = std::slice::from_raw_parts(ptr, size as usize);
-        buf.clear();
-        buf.reserve((w * h * 4) as usize);
+        let mut pixels = Vec::with_capacity((w * h) as usize);
         for y in 0..h as usize {
             let row = &data[y * stride..y * stride + w as usize * 4];
-            for px in row.chunks_exact(4) {
-                buf.extend_from_slice(&[px[2], px[1], px[0], 255]);
-            }
+            pixels.extend(row.chunks_exact(4).map(|px| egui::Color32::from_rgb(px[2], px[1], px[0])));
         }
-        Some(ColorImage::from_rgba_premultiplied([w as usize, h as usize], buf))
+        Some(ColorImage::new([w as usize, h as usize], pixels))
     }
 }
 
@@ -334,7 +660,7 @@ unsafe fn read_bgra(bmp: &windows::Win32::Graphics::Imaging::IWICBitmap, w: u32,
 pub struct Gif {
     pub path: PathBuf,
     rx: Receiver<GifMsg>,
-    frames: Vec<(ColorImage, Duration)>,
+    frames: Vec<(Arc<ColorImage>, Duration)>,
     done: bool,
     pub paused: bool,
     index: usize,
@@ -351,7 +677,7 @@ enum GifMsg {
 }
 
 /// Decoded frames are kept up to this many bytes (larger GIFs are scaled down).
-const GIF_BUDGET: usize = 96 << 20;
+const GIF_BUDGET: usize = 32 << 20;
 
 impl Gif {
     pub fn new(path: &Path, ctx: &egui::Context, max_px: u32) -> Self {
@@ -390,7 +716,7 @@ impl Gif {
     pub fn texture(&mut self, ctx: &egui::Context) -> Option<(TextureId, [usize; 2])> {
         for m in self.rx.try_iter() {
             match m {
-                GifMsg::Frame(img, d) => self.frames.push((img, d)),
+                GifMsg::Frame(img, d) => self.frames.push((Arc::new(img), d)),
                 GifMsg::Done => self.done = true,
                 GifMsg::Failed => self.done = true,
             }
@@ -410,6 +736,7 @@ impl Gif {
         }
         if self.shown != self.index {
             self.shown = self.index;
+            // Shared with the frame list: no per-frame copy.
             let img = self.frames[self.index].0.clone();
             match &mut self.tex {
                 Some(t) => t.set(img, TextureOptions::LINEAR),
@@ -655,7 +982,9 @@ mod tests {
     fn generate_samples() {
         let dir = PathBuf::from(std::env::var("NX_SAMPLES").unwrap_or_else(|_| std::env::temp_dir().join("nx-samples").display().to_string()));
         std::fs::create_dir_all(&dir).unwrap();
-        make_mp4(&dir.join("teste.mp4"), 640, 360, 150);
+        let env = |k: &str, d: u32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+        let name = std::env::var("NX_NAME").unwrap_or_else(|_| "teste.mp4".into());
+        make_mp4(&dir.join(name), env("NX_W", 640), env("NX_H", 360), env("NX_FRAMES", 150));
     }
 
     #[test]
@@ -666,7 +995,7 @@ mod tests {
         let mp4 = dir.join("t.mp4");
         make_mp4(&mp4, 320, 240, 60);
         let ctx = egui::Context::default();
-        let mut p = Player::new(&mp4, &ctx, true, 256);
+        let mut p = Player::new_local(&mp4, &ctx, true, 256);
         let t = Instant::now();
         let mut got = None;
         while t.elapsed() < Duration::from_secs(10) {

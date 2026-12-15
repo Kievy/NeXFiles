@@ -134,6 +134,9 @@ pub struct Settings {
     pub density: Density,
     pub grid_size: f32,
     pub show_hidden: bool,
+    /// With hidden items shown, still hide protected OS files (hidden + system),
+    /// like Explorer's "Hide protected operating system files".
+    pub hide_protected: bool,
     pub show_extensions: bool,
     pub folders_first: bool,
     pub sort_key: SortKey,
@@ -215,6 +218,7 @@ impl Default for Settings {
             density: Density::Comfortable,
             grid_size: 96.0,
             show_hidden: false,
+            hide_protected: true,
             show_extensions: true,
             folders_first: true,
             sort_key: SortKey::Name,

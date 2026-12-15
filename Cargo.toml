@@ -1,6 +1,6 @@
 [package]
 name = "nexfiles"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "NeXFiles - a fast, lightweight file explorer for Windows"
 license = "MIT"
@@ -55,6 +55,10 @@ features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_Globalization",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
   "Foundation",
   "Data_Pdf",
   "Storage",

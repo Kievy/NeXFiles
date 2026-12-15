@@ -230,14 +230,20 @@ pub fn menu_header(ui: &mut Ui, pal: &Palette, ty: Type, label: &str) {
 
 /// Menu row with a check mark on the right.
 pub fn menu_check(ui: &mut Ui, pal: &Palette, ty: Type, label: &str, checked: bool) -> Response {
+    menu_check_indented(ui, pal, ty, label, checked, 0.0)
+}
+
+/// A check item nested under the one above it.
+pub fn menu_check_indented(ui: &mut Ui, pal: &Palette, ty: Type, label: &str, checked: bool, indent: f32) -> Response {
     let w = ui.available_width().min(MENU_W);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, sp::S4), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, cr(sp::R_SM + 2), pal.hover);
     }
-    let x = rect.min.x + sp::S1 + sp::ICON + sp::S1;
+    let x0 = rect.min.x + indent;
+    let x = x0 + sp::S1 + sp::ICON + sp::S1;
     if checked {
-        let ir = Rect::from_min_size(pos2(rect.min.x + sp::S1, rect.center().y - 8.0), Vec2::splat(sp::ICON));
+        let ir = Rect::from_min_size(pos2(x0 + sp::S1, rect.center().y - 8.0), Vec2::splat(sp::ICON));
         icons::paint(ui.painter(), Icon::Check, ir, pal.accent);
     }
     text_left(ui.painter(), pos2(x, rect.center().y), label, ty.body(), pal.text, rect.max.x - x - sp::S1);

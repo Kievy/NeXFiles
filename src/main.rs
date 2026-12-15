@@ -7,6 +7,7 @@ mod jobs;
 mod fonts;
 mod fsmodel;
 mod fx;
+mod host;
 mod highlight;
 mod icons;
 mod index;
@@ -34,6 +35,10 @@ mod widgets;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Helper processes for heavy previews (see host.rs).
+    if let Some(code) = host::dispatch() {
+        std::process::exit(code);
+    }
     let settings = settings::Settings::load();
     let [w, h] = settings.window_size;
     let viewport = egui::ViewportBuilder::default()

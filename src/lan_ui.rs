@@ -9,7 +9,7 @@ use crate::widgets::{self, cr};
 use eframe::egui::{self, Align2, Color32, Id, Key, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 const W: f32 = 640.0;
-const QR: f32 = 176.0;
+const QR: f32 = 168.0;
 
 fn frame(pal: &Palette) -> egui::Frame {
     egui::Frame::new()
@@ -21,12 +21,6 @@ fn frame(pal: &Palette) -> egui::Frame {
 
 fn label(ui: &mut Ui, text: impl Into<String>, font: egui::FontId, color: Color32) -> egui::Response {
     ui.add(egui::Label::new(egui::RichText::new(text.into()).font(font).color(color)).truncate())
-}
-
-fn section_title(ui: &mut Ui, pal: &Palette, ty: Type, text: &str) {
-    ui.add_space(sp::S2);
-    label(ui, text, ty.caption_strong(), pal.text_3);
-    ui.add_space(sp::S1);
 }
 
 /// Thin progress bar filling the available width.
@@ -75,6 +69,33 @@ fn paint_qr(ui: &mut Ui, pal: &Palette, rect: Rect, width: usize, mods: &[bool])
     let _ = pal;
 }
 
+/// Rounded, softly filled block that groups one part of the panel.
+fn block(pal: &Palette) -> egui::Frame {
+    egui::Frame::new().fill(pal.input_bg).corner_radius(cr(sp::R_LG)).inner_margin(sp::S2 as i8)
+}
+
+/// Section heading with optional controls on the right.
+fn heading(ui: &mut Ui, pal: &Palette, ty: Type, title: &str, right: impl FnOnce(&mut Ui)) {
+    ui.add_space(sp::S3);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, sp::S3), Sense::hover());
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    c.spacing_mut().item_spacing.x = sp::S1;
+    right(&mut c);
+    widgets::text_left(ui.painter(), rect.left_center(), title, ty.body_strong(), pal.text, c.min_rect().min.x - rect.min.x - sp::S2);
+    ui.add_space(sp::S1);
+}
+
+/// "① text" step line.
+fn step(ui: &mut Ui, pal: &Palette, ty: Type, n: u32, text: &str) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+    let c = pos2(rect.min.x + 10.0, rect.center().y);
+    ui.painter().circle_filled(c, 10.0, pal.accent.gamma_multiply(0.18));
+    ui.painter().text(c, Align2::CENTER_CENTER, n.to_string(), ty.caption_strong(), pal.accent);
+    widgets::text_left(ui.painter(), pos2(rect.min.x + 28.0, rect.center().y), text, ty.body(), pal.text_2, w - 28.0);
+}
+
 pub fn panel(app: &mut App, ctx: &egui::Context) {
     let (pal, ty) = (app.pal.clone(), app.ty);
     let mut close = false;
@@ -90,15 +111,20 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
             ui.set_width(w);
             ui.spacing_mut().item_spacing = vec2(sp::S1, 0.0);
 
-            // Header
+            // Header: what this is, and how this PC shows up.
             ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(sp::S4, sp::S4), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(sp::S5, sp::S5), Sense::hover());
                 ui.painter().rect_filled(r, cr(sp::R_MD), pal.accent.gamma_multiply(0.18));
                 icons::paint_centered(ui.painter(), Icon::Airdrop, r, sp::ICON + 4.0, pal.accent);
                 ui.add_space(sp::HALF);
                 ui.vertical(|ui| {
                     label(ui, "Transferência local", ty.title(), pal.text);
-                    label(ui, "Envie e receba arquivos na mesma rede Wi-Fi ou cabo, sem internet.", ty.caption(), pal.text_3);
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        let (d, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(d.center(), 3.5, Color32::from_rgb(52, 199, 123));
+                        label(ui, format!("Visível na rede como “{}” · sem internet", app.lan.name), ty.caption(), pal.text_3);
+                    });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if widgets::icon_button(ui, &pal, Icon::X, "Fechar (Esc)", false).clicked() {
@@ -117,12 +143,15 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
                 return;
             }
 
-            egui::ScrollArea::vertical().max_height(max_h - 160.0).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(max_h - 150.0).auto_shrink([false, true]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(sp::S1, 0.0);
+                // Room for the scroll bar so it never sits on the blocks.
+                ui.set_max_width(ui.available_width() - sp::S2);
                 connect_block(app, ui, &pal, ty, &mut acts);
                 share_block(app, ui, &pal, ty);
                 peers_block(app, ui, &pal, ty);
                 activity_block(app, ui, &pal, ty, &mut acts);
+                dest_block(app, ui, &pal, ty);
             });
 
             // Footer
@@ -136,7 +165,7 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
                     if widgets::button(ui, &pal, ty, "Fechar", true, false).clicked() {
                         close = true;
                     }
-                    if widgets::button(ui, &pal, ty, "Parar", false, false).on_hover_text("Sai da rede: ninguém mais encontra este PC").clicked() {
+                    if widgets::button(ui, &pal, ty, "Ficar invisível", false, false).on_hover_text("Sai da rede: ninguém mais encontra este PC").clicked() {
                         app.lan.stop();
                         close = true;
                     }
@@ -161,59 +190,54 @@ fn connect_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type, acts: &mut
         app.lan_url = 0;
     }
     let Some((url, adapter)) = urls.get(app.lan_url).cloned() else {
-        label(ui, "Sem conexão de rede. Conecte-se a um Wi-Fi ou cabo para transferir.", ty.body(), pal.text_2);
+        block(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            row(ui, pal, ty, Icon::Wifi, "Sem conexão de rede", "Conecte-se a um Wi-Fi ou cabo para transferir.", |_| {});
+        });
         return;
     };
-    ui.horizontal_top(|ui| {
-        let (qr_rect, _) = ui.allocate_exact_size(vec2(QR, QR), Sense::hover());
-        if let Some((w, mods)) = app.lan.qr(&url) {
-            let mods = mods.to_vec();
-            paint_qr(ui, pal, qr_rect, w, &mods);
-        }
-        ui.add_space(sp::S2);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = vec2(sp::S1, 0.0);
-            label(ui, "Conectar outro dispositivo", ty.body_strong(), pal.text);
-            ui.add_space(sp::HALF);
-            label(ui, "Escaneie o QR code com a câmera do celular ou abra o endereço no navegador:", ty.caption(), pal.text_2);
-            ui.add_space(sp::S1 + sp::HALF);
-            ui.horizontal(|ui| {
-                let font = egui::FontId::new(ty.base + 3.0, ty.mono().family);
-                let r = ui.add(egui::Label::new(egui::RichText::new(&url).font(font).color(pal.accent)).sense(Sense::click()));
-                if r.on_hover_text("Clique para copiar").clicked() {
-                    ui.ctx().copy_text(url.clone());
-                    acts.push(Action::Toast("Endereço copiado".into()));
-                }
-                if widgets::icon_button(ui, pal, Icon::Copy, "Copiar endereço", false).clicked() {
-                    ui.ctx().copy_text(url.clone());
-                    acts.push(Action::Toast("Endereço copiado".into()));
-                }
-            });
-            ui.add_space(sp::HALF);
-            ui.horizontal(|ui| {
-                label(ui, format!("Rede: {adapter}"), ty.caption(), pal.text_3);
-                if urls.len() > 1 && widgets::pill_button(ui, pal, ty, "Trocar rede").on_hover_text("Use se o celular não abrir o endereço").clicked() {
-                    app.lan_url = (app.lan_url + 1) % urls.len();
-                }
-            });
+    block(pal).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            let (qr_rect, _) = ui.allocate_exact_size(vec2(QR, QR), Sense::hover());
+            if let Some((w, mods)) = app.lan.qr(&url) {
+                let mods = mods.to_vec();
+                paint_qr(ui, pal, qr_rect, w, &mods);
+            }
             ui.add_space(sp::S2);
-            label(ui, format!("Este PC aparece como “{}”", app.lan.name), ty.caption(), pal.text_3);
-            ui.add_space(sp::HALF);
-            let dest = app.lan_dest();
-            ui.horizontal(|ui| {
-                label(ui, format!("Recebidos vão para: {}", util::display_name(&dest)), ty.caption(), pal.text_3)
-                    .on_hover_text(dest.display().to_string());
-                if let Some(cur) = app.current_dir() {
-                    if cur != dest && widgets::pill_button(ui, pal, ty, "Usar pasta atual").on_hover_text(cur.display().to_string()).clicked() {
-                        app.settings.lan_dest = Some(cur);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(sp::S1, 0.0);
+                ui.add_space(sp::HALF);
+                label(ui, "Conectar o celular", ty.body_strong(), pal.text);
+                ui.add_space(sp::S1);
+                step(ui, pal, ty, 1, "Aponte a câmera do celular para o código");
+                step(ui, pal, ty, 2, "Na página, escolha Enviar ao PC ou Baixar do PC");
+                step(ui, pal, ty, 3, "Confirme o pedido que aparece aqui");
+                ui.add_space(sp::S2);
+                // Address, for typing it in by hand.
+                let font = egui::FontId::new(ty.base + 1.0, ty.mono().family);
+                let tw = ui.painter().layout_no_wrap(url.clone(), font.clone(), pal.text).size().x;
+                let (r, resp) = ui.allocate_exact_size(vec2(tw + sp::S2 * 2.0 + sp::ICON + sp::S1, sp::S4), Sense::click());
+                ui.painter().rect_filled(r, cr(sp::R_MD), if resp.hovered() { pal.hover } else { pal.elevated });
+                ui.painter().rect_stroke(r, cr(sp::R_MD), Stroke::new(1.0, pal.separator), egui::StrokeKind::Inside);
+                ui.painter().text(pos2(r.min.x + sp::S2, r.center().y), Align2::LEFT_CENTER, &url, font, pal.accent);
+                let ir = Rect::from_min_size(pos2(r.max.x - sp::S2 - sp::ICON, r.center().y - sp::ICON / 2.0), vec2(sp::ICON, sp::ICON));
+                icons::paint(ui.painter(), Icon::Copy, ir, pal.text_3);
+                if resp.on_hover_text("Ou digite este endereço no navegador · clique para copiar").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.ctx().copy_text(url.clone());
+                    acts.push(Action::Toast("Endereço copiado".into()));
+                }
+                ui.add_space(sp::HALF);
+                ui.horizontal(|ui| {
+                    label(ui, format!("Rede: {adapter}"), ty.caption(), pal.text_3);
+                    if urls.len() > 1 {
+                        let r = ui.add(egui::Label::new(egui::RichText::new("Trocar rede").font(ty.caption()).color(pal.accent)).sense(Sense::click()));
+                        if r.on_hover_text("Use se o celular não abrir a página").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            app.lan_url = (app.lan_url + 1) % urls.len();
+                        }
                     }
-                }
-                if app.settings.lan_dest.is_some() && widgets::pill_button(ui, pal, ty, "Downloads").clicked() {
-                    app.settings.lan_dest = None;
-                }
+                });
             });
-            ui.add_space(sp::HALF);
-            label(ui, "Se o Windows perguntar, permita o NeXFiles em redes privadas.", ty.caption(), pal.text_3);
         });
     });
 }
@@ -221,76 +245,130 @@ fn connect_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type, acts: &mut
 fn share_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type) {
     let shared = app.lan.state.lock().unwrap().shared.clone();
     let total: u64 = shared.iter().map(|f| f.size).sum();
-    ui.add_space(sp::S1);
-    ui.horizontal(|ui| {
-        ui.add_space(0.0);
-        let title = if shared.is_empty() {
-            "Enviar".to_string()
-        } else {
-            format!("Enviar · {} · {}", util::format_count(shared.len(), "arquivo", "arquivos"), util::format_size(total))
-        };
-        ui.vertical(|ui| section_title(ui, pal, ty, &title));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-            if !shared.is_empty() && widgets::pill_button(ui, pal, ty, "Limpar").clicked() {
-                app.lan.set_shared(&[]);
-            }
-            let sel = app.p.sel.set.len();
-            if sel > 0 && widgets::pill_button(ui, pal, ty, &format!("Adicionar seleção ({sel})")).clicked() {
-                let paths = app.selected_paths();
-                app.lan.add_shared(&paths);
-            }
-        });
+    let sel = app.p.sel.set.len();
+    let title = if shared.is_empty() {
+        "Compartilhar".to_string()
+    } else {
+        format!("Compartilhar · {} · {}", util::format_count(shared.len(), "arquivo", "arquivos"), util::format_size(total))
+    };
+    let mut add = false;
+    let mut clear = false;
+    heading(ui, pal, ty, &title, |ui| {
+        if !shared.is_empty() && widgets::pill_button(ui, pal, ty, "Limpar").clicked() {
+            clear = true;
+        }
+        let r = ui.add_enabled_ui(sel > 0, |ui| widgets::pill_button(ui, pal, ty, &if sel > 0 { format!("+ Adicionar seleção ({sel})") } else { "+ Adicionar seleção".into() })).inner;
+        if r.on_disabled_hover_text("Selecione arquivos ou pastas no explorador primeiro").clicked() {
+            add = true;
+        }
     });
+    if add {
+        let paths = app.selected_paths();
+        app.lan.add_shared(&paths);
+    }
+    if clear {
+        app.lan.set_shared(&[]);
+    }
     if shared.is_empty() {
-        label(
-            ui,
-            "Selecione arquivos ou pastas e clique em “Adicionar seleção”, ou use “Enviar pela rede local…” no menu do botão direito.",
-            ty.caption(),
-            pal.text_3,
-        );
+        block(pal).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            row(
+                ui,
+                pal,
+                ty,
+                Icon::Send,
+                "Nenhum arquivo compartilhado",
+                "Selecione arquivos no explorador e clique em Adicionar seleção.",
+                |_| {},
+            );
+            ui.add_space(sp::HALF);
+            label(ui, "O celular baixa pela página do QR code; outros PCs recebem pelo botão Enviar.", ty.caption(), pal.text_3);
+        });
         return;
     }
-    for f in shared.iter().take(4) {
-        let icon = if f.name.contains('/') { Icon::Folder } else { Icon::Document };
-        row(ui, pal, ty, icon, &f.name, "", |ui| {
-            label(ui, util::format_size(f.size), ty.caption(), pal.text_3);
-        });
+    let mut remove = None;
+    block(pal).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        for (i, f) in shared.iter().enumerate().take(5) {
+            let (dir, base) = match f.name.rsplit_once('/') {
+                Some((d, b)) => (d.replace('/', " › "), b.to_string()),
+                None => (String::new(), f.name.clone()),
+            };
+            let detail = if dir.is_empty() { util::format_size(f.size) } else { format!("{dir} · {}", util::format_size(f.size)) };
+            row(ui, pal, ty, Icon::Document, &base, &detail, |ui| {
+                if widgets::icon_button(ui, pal, Icon::X, "Tirar da lista", false).clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        if shared.len() > 5 {
+            label(ui, format!("e mais {}", util::format_count(shared.len() - 5, "arquivo", "arquivos")), ty.caption(), pal.text_3);
+        }
+    });
+    if let Some(i) = remove {
+        app.lan.remove_shared(i);
     }
-    if shared.len() > 4 {
-        label(ui, format!("e mais {}", util::format_count(shared.len() - 4, "arquivo", "arquivos")), ty.caption(), pal.text_3);
-    }
-    ui.add_space(sp::HALF);
-    label(ui, "Celulares baixam pela página do QR code (depois que você permitir).", ty.caption(), pal.text_3);
 }
 
 fn peers_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type) {
-    section_title(ui, pal, ty, "Outros PCs com NeXFiles");
+    heading(ui, pal, ty, "PCs na rede", |_| {});
     let (mut peers, can_send): (Vec<Peer>, bool) = {
         let st = app.lan.state.lock().unwrap();
         (st.peers.values().cloned().collect(), !st.shared.is_empty())
     };
     peers.sort_by(|a, b| a.name.cmp(&b.name));
-    if peers.is_empty() {
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(sp::ICON, sp::ICON), Sense::hover());
-            // Gentle pulse: we are looking.
-            let t = ui.input(|i| i.time) as f32;
-            let a = 0.45 + 0.35 * (t * 2.4).sin();
-            icons::paint(ui.painter(), Icon::Wifi, r, pal.text_3.gamma_multiply(a));
-            label(ui, "Procurando… PCs com o NeXFiles aberto nesta rede aparecem aqui.", ty.caption(), pal.text_3);
-        });
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
-        return;
-    }
-    for p in peers {
-        let ip = p.addr.ip().to_string();
-        row(ui, pal, ty, Icon::Monitor, &p.name, &ip, |ui| {
-            let r = ui.add_enabled_ui(can_send, |ui| widgets::button(ui, pal, ty, "Enviar", true, false)).inner;
-            let r = if can_send { r.on_hover_text("Enviar os arquivos da lista") } else { r.on_disabled_hover_text("Adicione arquivos para enviar") };
-            if r.clicked() {
-                app.lan.send_to(&p);
+    block(pal).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if peers.is_empty() {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(sp::ICON, sp::S5), Sense::hover());
+                // Gentle pulse: we are looking.
+                let t = ui.input(|i| i.time) as f32;
+                let a = 0.45 + 0.35 * (t * 2.4).sin();
+                icons::paint(ui.painter(), Icon::Wifi, Rect::from_center_size(r.center(), vec2(sp::ICON, sp::ICON)), pal.text_3.gamma_multiply(a));
+                ui.add_space(sp::HALF);
+                ui.vertical(|ui| {
+                    ui.add_space(sp::HALF);
+                    label(ui, "Procurando PCs com o NeXFiles aberto…", ty.body(), pal.text_2);
+                    label(ui, "Não aparece? Abra a Transferência local no outro PC e permita o NeXFiles em redes privadas.", ty.caption(), pal.text_3);
+                });
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
+        for p in peers {
+            let ip = p.addr.ip().to_string();
+            row(ui, pal, ty, Icon::Monitor, &p.name, &ip, |ui| {
+                let r = ui.add_enabled_ui(can_send, |ui| widgets::button(ui, pal, ty, "Enviar", true, false)).inner;
+                let r = if can_send { r.on_hover_text("Enviar os arquivos compartilhados") } else { r.on_disabled_hover_text("Adicione arquivos em Compartilhar") };
+                if r.clicked() {
+                    app.lan.send_to(&p);
+                }
+            });
+        }
+    });
+}
+
+/// Where received files go.
+fn dest_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type) {
+    heading(ui, pal, ty, "Arquivos recebidos", |_| {});
+    let dest = app.lan_dest();
+    let mut pick = false;
+    block(pal).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        row(ui, pal, ty, Icon::Folder, &format!("Salvar em {}", util::display_name(&dest)), &dest.display().to_string(), |ui| {
+            if widgets::pill_button(ui, pal, ty, "Alterar…").clicked() {
+                pick = true;
+            }
+            if app.settings.lan_dest.is_some() && widgets::pill_button(ui, pal, ty, "Downloads").on_hover_text("Voltar para a pasta Downloads").clicked() {
+                app.settings.lan_dest = None;
             }
         });
+    });
+    if pick {
+        // The picker is a dialog of its own; the panel comes back after it.
+        app.lan_open = false;
+        app.pick_folder_for("Salvar arquivos recebidos em", "Usar esta pasta", dest, crate::picker::PickFor::LanDest);
     }
 }
 
@@ -306,17 +384,16 @@ fn activity_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type, acts: &mu
     if incoming.is_empty() && outgoing.is_empty() && access.is_empty() {
         return;
     }
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| section_title(ui, pal, ty, "Atividade"));
-        let finished = incoming.iter().any(|r| !r.status.is_open()) || outgoing.iter().any(|r| !r.status.is_open()) || access.iter().any(|r| !r.status.is_open());
-        if finished {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                if widgets::pill_button(ui, pal, ty, "Limpar concluídos").clicked() {
-                    app.lan.clear_finished();
-                }
-            });
+    let finished = incoming.iter().any(|r| !r.status.is_open()) || outgoing.iter().any(|r| !r.status.is_open()) || access.iter().any(|r| !r.status.is_open());
+    let mut clear = false;
+    heading(ui, pal, ty, "Atividade", |ui| {
+        if finished && widgets::pill_button(ui, pal, ty, "Limpar concluídos").clicked() {
+            clear = true;
         }
     });
+    if clear {
+        app.lan.clear_finished();
+    }
     for r in incoming.iter().rev() {
         let (total, got) = (r.total(), r.received());
         let n = util::format_count(r.files.len(), "arquivo", "arquivos");
@@ -427,7 +504,7 @@ pub fn approvals(app: &mut App, ctx: &egui::Context) {
                 ui.vertical(|ui| {
                     let title = match &req {
                         Req::In(r) => format!("{from} quer enviar {}", util::format_count(r.files.len(), "arquivo", "arquivos")),
-                        Req::Acc(..) => format!("{from} quer receber seus arquivos"),
+                        Req::Acc(..) => format!("{from} quer baixar seus arquivos"),
                     };
                     ui.add(egui::Label::new(egui::RichText::new(title).font(ty.title()).color(pal.text)).wrap());
                     ui.add_space(2.0);
@@ -459,7 +536,7 @@ pub fn approvals(app: &mut App, ctx: &egui::Context) {
                 }
                 Req::Acc(_, n, size) => {
                     let body = format!(
-                        "Vai poder baixar {} que você está enviando ({}).",
+                        "Vai poder baixar {} da lista Compartilhar ({}). Você pode revogar o acesso depois, em Atividade.",
                         if *n == 1 { "o arquivo".to_string() } else { format!("os {n} arquivos") },
                         util::format_size(*size)
                     );
