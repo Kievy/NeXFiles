@@ -1404,7 +1404,7 @@ impl App {
                 Action::LanShareSelection => {
                     let paths = self.selected_paths();
                     if !paths.is_empty() {
-                        self.lan.set_shared(&paths);
+                        self.lan.add_shared(&paths);
                     }
                     self.lan.start();
                     self.lan_open = true;

@@ -1,4 +1,5 @@
-//! The app's own "choose a folder" dialog (instead of the Windows one).
+//! The app's own "choose a folder" dialog (instead of the Windows one), which
+//! also picks files (several, with checkboxes) when that's what is needed.
 
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -15,6 +16,24 @@ pub enum PickFor {
     ExtractItems(PathBuf, Vec<String>),
     /// Folder LAN transfers are saved to (reopens the LAN panel).
     LanDest,
+    /// Files/folders to share on the local network (reopens the LAN panel).
+    LanShare,
+}
+
+impl PickFor {
+    fn reopens_lan(&self) -> bool {
+        matches!(self, PickFor::LanDest | PickFor::LanShare)
+    }
+}
+
+/// A row of the listing.
+struct Item {
+    name: String,
+    path: PathBuf,
+    dir: bool,
+    size: u64,
+    icon: icons::Ico,
+    color: Color32,
 }
 
 pub struct FolderPick {
@@ -28,12 +47,17 @@ pub struct FolderPick {
     /// New folder being named: (path, name).
     naming: Option<(PathBuf, String)>,
     focus_name: bool,
+    /// Picking files (with checkboxes) instead of one folder.
+    files: bool,
+    /// Checked files/folders, in the order they were checked (kept across folders).
+    picked: Vec<PathBuf>,
 }
 
 impl FolderPick {
     pub fn new(title: &str, ok: &str, start: PathBuf, for_: PickFor) -> Self {
         let path_text = start.display().to_string();
-        FolderPick { title: title.into(), ok: ok.into(), for_, cur: start, sel: None, path_text, naming: None, focus_name: false }
+        let files = matches!(for_, PickFor::LanShare);
+        FolderPick { title: title.into(), ok: ok.into(), for_, cur: start, sel: None, path_text, naming: None, focus_name: false, files, picked: Vec::new() }
     }
 
     fn go(&mut self, p: PathBuf) {
@@ -41,6 +65,15 @@ impl FolderPick {
         self.cur = p;
         self.sel = None;
         self.naming = None;
+    }
+
+    fn toggle(&mut self, p: &Path) {
+        match self.picked.iter().position(|q| q == p) {
+            Some(i) => {
+                self.picked.remove(i);
+            }
+            None => self.picked.push(p.to_path_buf()),
+        }
     }
 
     fn dest(&self) -> Option<PathBuf> {
@@ -93,19 +126,23 @@ impl App {
         let drives = self.drives.lock().unwrap().clone();
         let drive_rows: Vec<(Icon, String, PathBuf)> = drives.iter().map(|d| (Icon::HardDrive, d.title(), d.root.clone())).collect();
 
-        // Folders in the current one.
-        let (mut folders, loading, error): (Vec<(String, PathBuf)>, bool, Option<String>) = if fp.cur.as_os_str().is_empty() {
-            (drives.iter().map(|d| (d.title(), d.root.clone())).collect(), false, None)
+        // Folders (and, when picking files, files) in the current one.
+        let drive_item = |name: String, path: PathBuf| Item { name, path, dir: true, size: 0, icon: Icon::HardDrive.into(), color: pal.text_2 };
+        let (mut folders, loading, error): (Vec<Item>, bool, Option<String>) = if fp.cur.as_os_str().is_empty() {
+            (drives.iter().map(|d| drive_item(d.title(), d.root.clone())).collect(), false, None)
         } else {
             match self.dirs.get(&fp.cur) {
                 Some(d) => {
-                    let mut v: Vec<(String, PathBuf)> = d
+                    let mut v: Vec<Item> = d
                         .entries
                         .iter()
-                        .filter(|e| e.is_dir && e.visible(self.settings.show_hidden, self.settings.hide_protected))
-                        .map(|e| (e.name.clone(), e.path.clone()))
+                        .filter(|e| (e.is_dir || fp.files) && e.visible(self.settings.show_hidden, self.settings.hide_protected))
+                        .map(|e| {
+                            let (icon, color) = if e.is_dir { (Icon::FolderFilled.into(), pal.folder) } else { e.icon(&pal) };
+                            Item { name: e.name.clone(), path: e.path.clone(), dir: e.is_dir, size: e.size, icon, color }
+                        })
                         .collect();
-                    v.sort_by_key(|(n, _)| n.to_lowercase());
+                    v.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
                     (v, d.loading && d.entries.is_empty(), d.error.clone())
                 }
                 None => (Vec::new(), true, None),
@@ -114,8 +151,8 @@ impl App {
 
         // A folder just made shows up before the listing refresh does.
         if let Some((p, _)) = &fp.naming {
-            if !folders.iter().any(|(_, q)| q == p) {
-                folders.push((util::display_name(p), p.clone()));
+            if !folders.iter().any(|it| &it.path == p) {
+                folders.push(Item { name: util::display_name(p), path: p.clone(), dir: true, size: 0, icon: Icon::FolderFilled.into(), color: pal.folder });
             }
         }
 
@@ -212,21 +249,60 @@ impl App {
                     } else if let Some(e) = &error {
                         lui.painter().text(inner.center(), Align2::CENTER_CENTER, e, ty.small(), pal.text_3);
                     } else if folders.is_empty() && fp.naming.is_none() {
-                        lui.painter().text(inner.center(), Align2::CENTER_CENTER, "Nenhuma subpasta", ty.small(), pal.text_3);
+                        let msg = if fp.files { "Pasta vazia" } else { "Nenhuma subpasta" };
+                        lui.painter().text(inner.center(), Align2::CENTER_CENTER, msg, ty.small(), pal.text_3);
                     }
                     egui::ScrollArea::vertical().id_salt(("pick-list", fp.cur.clone())).auto_shrink([false, false]).show(&mut lui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let row_h = sp::SIDEBAR_ROW_H;
-                        for (name, path) in &folders {
+                        let mut toggle: Option<PathBuf> = None;
+                        for it in &folders {
+                            let (name, path) = (&it.name, &it.path);
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                             let naming_this = fp.naming.as_ref().is_some_and(|(p, _)| p == path);
+                            if fp.files {
+                                // Checkbox list: the box (or a file's row) checks, a folder's row opens it.
+                                let checked = fp.picked.contains(path);
+                                let fill = if checked { pal.accent_soft } else if resp.hovered() { pal.hover } else { Color32::TRANSPARENT };
+                                ui.painter().rect_filled(r, cr(sp::R_SM), fill);
+                                let is_drive = fp.cur.as_os_str().is_empty();
+                                let cb = Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(14.0, 14.0));
+                                if !is_drive {
+                                    if checked {
+                                        ui.painter().rect_filled(cb, cr(3), pal.accent);
+                                        icons::paint_centered(ui.painter(), Icon::Check, cb, 12.0, Color32::WHITE);
+                                    } else {
+                                        let hot = resp.hovered();
+                                        ui.painter().rect_stroke(cb, cr(3), Stroke::new(1.0, if hot { pal.text_2 } else { pal.text_3 }), egui::StrokeKind::Inside);
+                                    }
+                                }
+                                let ix = if is_drive { r.min.x + sp::S1 } else { r.min.x + 30.0 };
+                                let ir = Rect::from_min_size(pos2(ix, r.center().y - 8.0), vec2(sp::ICON, sp::ICON));
+                                icons::paint(ui.painter(), it.icon, ir, it.color);
+                                let tx = ir.max.x + sp::S1;
+                                let right = if it.dir {
+                                    let ar = Rect::from_center_size(pos2(r.max.x - sp::S2, r.center().y), vec2(12.0, 12.0));
+                                    icons::paint(ui.painter(), Icon::AngleRight, ar, pal.text_3);
+                                    ar.min.x
+                                } else {
+                                    widgets::text_right(ui.painter(), pos2(r.max.x - sp::S1, r.center().y), &util::format_size(it.size), ty.small(), pal.text_3).min.x
+                                };
+                                widgets::text_left(ui.painter(), pos2(tx, r.center().y), name, ty.body(), pal.text, right - tx - sp::S2);
+                                if resp.clicked() {
+                                    let on_box = resp.interact_pointer_pos().is_some_and(|p| p.x < r.min.x + 28.0);
+                                    if it.dir && (is_drive || !on_box) {
+                                        go = Some(path.clone());
+                                    } else {
+                                        toggle = Some(path.clone());
+                                    }
+                                }
+                                continue;
+                            }
                             let on = fp.sel.as_ref() == Some(path);
                             let fill = if on { pal.accent } else if resp.hovered() { pal.hover } else { Color32::TRANSPARENT };
                             ui.painter().rect_filled(r, cr(sp::R_SM), fill);
                             let ir = Rect::from_min_size(pos2(r.min.x + sp::S1, r.center().y - 8.0), vec2(sp::ICON, sp::ICON));
-                            let is_drive = fp.cur.as_os_str().is_empty();
-                            let (ic, col) = if is_drive { (Icon::HardDrive, pal.text_2) } else { (Icon::FolderFilled, pal.folder) };
-                            icons::paint(ui.painter(), ic, ir, if on { Color32::WHITE } else { col });
+                            icons::paint(ui.painter(), it.icon, ir, if on { Color32::WHITE } else { it.color });
                             let tx = ir.max.x + sp::S1;
                             if naming_this {
                                 let tr = Rect::from_min_max(pos2(tx, r.min.y + 2.0), pos2(r.max.x - sp::S1, r.max.y - 2.0));
@@ -257,26 +333,55 @@ impl App {
                                 fp.sel = Some(path.clone());
                             }
                         }
+                        if let Some(p) = toggle {
+                            fp.toggle(&p);
+                        }
                     });
                 });
 
                 // Destination + buttons
-                let dest = fp.dest();
-                let dest_text = match &dest {
-                    Some(d) => format!("Destino: {}", d.display()),
-                    None => "Escolha uma pasta".to_string(),
+                let dest = if fp.files { (!fp.picked.is_empty()).then(PathBuf::new) } else { fp.dest() };
+                let dest_text = if fp.files {
+                    let n = fp.picked.len();
+                    match n {
+                        0 => "Marque os arquivos ou pastas que quer compartilhar".to_string(),
+                        _ => {
+                            let size: u64 = fp.picked.iter().filter_map(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()).map(|m| m.len()).sum();
+                            let dirs = fp.picked.iter().filter(|p| p.is_dir()).count();
+                            let mut t = util::format_count(n, "item marcado", "itens marcados");
+                            if size > 0 {
+                                t.push_str(&format!(" · {}", util::format_size(size)));
+                            }
+                            if dirs > 0 {
+                                t.push_str(if dirs == 1 { " · a pasta vai com tudo que tem dentro" } else { " · as pastas vão com tudo que têm dentro" });
+                            }
+                            t
+                        }
+                    }
+                } else {
+                    match &dest {
+                        Some(d) => format!("Destino: {}", d.display()),
+                        None => "Escolha uma pasta".to_string(),
+                    }
                 };
                 let w = ui.available_width();
                 let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
                 widgets::text_left(ui.painter(), r.left_center(), &dest_text, ty.small(), pal.text_2, w);
                 ui.add_space(sp::HALF);
                 ui.horizontal(|ui| {
-                    let can_make = !fp.cur.as_os_str().is_empty() && fp.naming.is_none();
-                    if ui.add_enabled_ui(can_make, |ui| widgets::button(ui, &pal, ty, "Nova pasta", false, false)).inner.clicked() {
-                        make_folder = true;
+                    if fp.files {
+                        if !fp.picked.is_empty() && widgets::button(ui, &pal, ty, "Desmarcar tudo", false, false).clicked() {
+                            fp.picked.clear();
+                        }
+                    } else {
+                        let can_make = !fp.cur.as_os_str().is_empty() && fp.naming.is_none();
+                        if ui.add_enabled_ui(can_make, |ui| widgets::button(ui, &pal, ty, "Nova pasta", false, false)).inner.clicked() {
+                            make_folder = true;
+                        }
                     }
+                    let ok = if fp.files && !fp.picked.is_empty() { format!("{} ({})", fp.ok, fp.picked.len()) } else { fp.ok.clone() };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled_ui(dest.is_some(), |ui| widgets::button(ui, &pal, ty, &fp.ok, true, false)).inner.clicked() {
+                        if ui.add_enabled_ui(dest.is_some(), |ui| widgets::button(ui, &pal, ty, &ok, true, false)).inner.clicked() {
                             confirm = true;
                         }
                         if widgets::button(ui, &pal, ty, "Cancelar", false, false).clicked() {
@@ -324,6 +429,13 @@ impl App {
         if let Some(p) = go {
             fp.go(p);
         }
+        if confirm && fp.files {
+            if matches!(fp.for_, PickFor::LanShare) {
+                self.lan.add_shared(&fp.picked);
+                self.lan_open = true;
+            }
+            return;
+        }
         if confirm {
             if let Some(dest) = fp.dest() {
                 match fp.for_ {
@@ -333,13 +445,14 @@ impl App {
                         self.settings.lan_dest = Some(dest);
                         self.lan_open = true;
                     }
+                    PickFor::LanShare => {}
                 }
             }
             return;
         }
         if !close {
             self.folder_pick = Some(fp);
-        } else if matches!(fp.for_, PickFor::LanDest) {
+        } else if fp.for_.reopens_lan() {
             self.lan_open = true;
         }
     }

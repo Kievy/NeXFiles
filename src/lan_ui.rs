@@ -245,7 +245,6 @@ fn connect_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type, acts: &mut
 fn share_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type) {
     let shared = app.lan.state.lock().unwrap().shared.clone();
     let total: u64 = shared.iter().map(|f| f.size).sum();
-    let sel = app.p.sel.set.len();
     let title = if shared.is_empty() {
         "Compartilhar".to_string()
     } else {
@@ -257,14 +256,15 @@ fn share_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type) {
         if !shared.is_empty() && widgets::pill_button(ui, pal, ty, "Limpar").clicked() {
             clear = true;
         }
-        let r = ui.add_enabled_ui(sel > 0, |ui| widgets::pill_button(ui, pal, ty, &if sel > 0 { format!("+ Adicionar seleção ({sel})") } else { "+ Adicionar seleção".into() })).inner;
-        if r.on_disabled_hover_text("Selecione arquivos ou pastas no explorador primeiro").clicked() {
+        if widgets::pill_button(ui, pal, ty, "+ Adicionar arquivos…").clicked() {
             add = true;
         }
     });
     if add {
-        let paths = app.selected_paths();
-        app.lan.add_shared(&paths);
+        // Our own file picker; the panel comes back when it closes.
+        let start = app.current_dir().unwrap_or_else(|| app.places.home.clone());
+        app.lan_open = false;
+        app.pick_folder_for("Escolha o que compartilhar", "Compartilhar", start, crate::picker::PickFor::LanShare);
     }
     if clear {
         app.lan.set_shared(&[]);
@@ -278,7 +278,7 @@ fn share_block(app: &mut App, ui: &mut Ui, pal: &Palette, ty: Type) {
                 ty,
                 Icon::Send,
                 "Nenhum arquivo compartilhado",
-                "Selecione arquivos no explorador e clique em Adicionar seleção.",
+                "Clique em Adicionar arquivos… e marque o que quer compartilhar.",
                 |_| {},
             );
             ui.add_space(sp::HALF);

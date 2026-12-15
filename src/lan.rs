@@ -812,18 +812,27 @@ fn token() -> String {
 }
 
 /// Files under `paths` (folders recursively), with relative names.
+/// Files to share: the chosen files themselves, and everything inside chosen
+/// folders (in name order, leaving out hidden/system files such as
+/// `desktop.ini` and `Thumbs.db` that nobody meant to send).
 fn expand(paths: &[PathBuf]) -> Vec<SharedFile> {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
     let mut out = Vec::new();
     for p in paths {
         let base = p.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut stack = vec![p.clone()];
         while let Some(cur) = stack.pop() {
             let Ok(md) = std::fs::metadata(&cur) else { continue };
+            if &cur != p && md.file_attributes() & HIDDEN_OR_SYSTEM != 0 {
+                continue;
+            }
             if md.is_dir() {
                 if let Ok(rd) = std::fs::read_dir(&cur) {
-                    for de in rd.flatten() {
-                        stack.push(de.path());
-                    }
+                    let mut kids: Vec<PathBuf> = rd.flatten().map(|de| de.path()).collect();
+                    // Reverse name order on the stack = name order out of it.
+                    kids.sort_by_key(|k| std::cmp::Reverse(k.file_name().map(|n| n.to_string_lossy().to_lowercase())));
+                    stack.extend(kids);
                 }
             } else {
                 let rel = cur.strip_prefix(&base).unwrap_or(&cur).to_string_lossy().replace('\\', "/");
