@@ -127,6 +127,9 @@ impl App {
         if lan.clicked() {
             self.actions.push(Action::OpenLan);
         }
+        if widgets::icon_button(&mut fui, &pal, Icon::HardDrive, "Gerenciador de partições", self.disk_open).clicked() {
+            self.actions.push(Action::OpenDisks);
+        }
         fui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button(ui, &pal, Icon::Setting2, "Configurações (Ctrl+,)", self.settings_open).clicked() {
                 self.actions.push(Action::OpenSettings);
@@ -198,7 +201,7 @@ impl App {
                     DriveKind::Optical => Icon::Database,
                     _ => Icon::HardDrive,
                 };
-                self.drive_row(ui, icon, &d.title(), d.root.clone(), (d.total > 0).then(|| d.used_fraction()), d.free, d.total);
+                self.drive_row(ui, icon, &d);
             }
             if let Some(od) = &kf.onedrive {
                 let p = Place { icon: Icon::Cloud.into(), label: "OneDrive".into(), loc: Location::Dir(od.clone()), removable: false };
@@ -383,9 +386,12 @@ impl App {
         (rect, resp)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn drive_row(&mut self, ui: &mut Ui, icon: Icon, label: &str, root: PathBuf, used: Option<f32>, free: u64, total: u64) {
+    fn drive_row(&mut self, ui: &mut Ui, icon: Icon, d: &crate::shell::Drive) {
         let (pal, ty) = (self.pal.clone(), self.ty);
+        let (title, root, used, free, total) = (d.title(), d.root.clone(), (d.total > 0).then(|| d.used_fraction()), d.free, d.total);
+        let label = title.as_str();
+        let local = matches!(d.kind, DriveKind::Fixed | DriveKind::Removable);
+        let (letter, can_format, can_eject) = (d.letter, local && !d.system, d.ejectable);
         let loc = Location::Dir(root.clone());
         let active = self.is_current(&loc);
         let h = if used.is_some() { sp::S5 + sp::S1 } else { sp::SIDEBAR_ROW_H };
@@ -413,6 +419,22 @@ impl App {
             if widgets::menu_item(ui, &pal, ty, Some(Icon::FolderOpen.into()), "Abrir", "", false).clicked() {
                 acts.push(Action::Navigate(Location::Dir(root.clone())));
             }
+            if widgets::menu_item(ui, &pal, ty, Some(Icon::Plus.into()), "Abrir em nova aba", "", false).clicked() {
+                acts.push(Action::NewTab(Location::Dir(root.clone())));
+            }
+            if local {
+                widgets::menu_separator(ui, &pal);
+                if widgets::menu_item(ui, &pal, ty, Some(Icon::Rename.into()), "Renomear…", "", false).clicked() {
+                    acts.push(Action::RenameDrive(letter));
+                }
+                if can_format && widgets::menu_item(ui, &pal, ty, Some(Icon::Brush.into()), "Formatar…", "", false).clicked() {
+                    acts.push(Action::FormatDrive(letter));
+                }
+                if can_eject && widgets::menu_item(ui, &pal, ty, Some(Icon::Eject.into()), "Ejetar", "", false).clicked() {
+                    acts.push(Action::EjectDrive(letter));
+                }
+            }
+            widgets::menu_separator(ui, &pal);
             if widgets::menu_item(ui, &pal, ty, Some(Icon::InfoCircle.into()), "Propriedades", "", false).clicked() {
                 acts.push(Action::Properties(root.clone()));
             }

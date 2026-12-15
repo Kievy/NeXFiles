@@ -20,6 +20,7 @@ pub fn dispatch() -> Option<i32> {
     match kind.to_str()? {
         "--nx-pdf" => Some(crate::pdf::host_main(&rest)),
         "--nx-media" => Some(crate::media::host_main(&rest)),
+        "--nx-disk" => Some(crate::disk::worker::host_main(&rest)),
         _ => None,
     }
 }

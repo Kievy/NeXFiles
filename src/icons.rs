@@ -1,4 +1,5 @@
-//! Reicon SVG icons (https://reicon.dev, MIT), rasterized on demand with resvg
+//! Keyline Icons (https://keylineicons.com, MIT) plus language logos for file
+//! types, rasterized on demand with resvg
 //! at the exact pixel size needed and cached as white textures that are tinted
 //! when painted.
 

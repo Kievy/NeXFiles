@@ -259,6 +259,22 @@ pub fn prepare_menu(ui: &mut Ui) {
     ui.set_width(MENU_W);
 }
 
+/// Plain button with an icon before the label; `danger` tints both red.
+pub fn icon_text_button(ui: &mut Ui, pal: &Palette, ty: Type, icon: impl Into<Ico>, label: &str, danger: bool) -> Response {
+    let font = ty.body_strong();
+    let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
+    let w = crate::util::snap8(tw + sp::ICON + sp::S1 + sp::S2 * 2.0 - 4.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, sp::S4), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() || resp.hovered() { pal.pressed } else { pal.input_bg };
+    let fg = if danger { pal.danger } else { pal.text };
+    ui.painter().rect_filled(rect, cr(sp::R_MD), fill);
+    let x0 = rect.center().x - (tw + sp::ICON + sp::S1) / 2.0;
+    let ir = Rect::from_min_size(pos2(x0, rect.center().y - sp::ICON / 2.0), vec2(sp::ICON, sp::ICON));
+    crate::icons::paint(ui.painter(), icon, ir, if danger { pal.danger } else { pal.text_2 });
+    ui.painter().text(pos2(ir.max.x + sp::S1, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+    resp
+}
+
 /// Filled (accent) or plain button, 32 px tall.
 pub fn button(ui: &mut Ui, pal: &Palette, ty: Type, label: &str, primary: bool, danger: bool) -> Response {
     let font = ty.body_strong();

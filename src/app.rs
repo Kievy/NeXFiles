@@ -169,6 +169,11 @@ pub enum Action {
     PinIcon(PathBuf),
     MovePin { from: usize, to: usize },
     OpenLan,
+    OpenDisks,
+    /// Sidebar drive menu.
+    RenameDrive(char),
+    FormatDrive(char),
+    EjectDrive(char),
     Toast(String),
     /// Share the selection on the local network and open the transfer panel.
     LanShareSelection,
@@ -285,6 +290,15 @@ pub struct App {
     pub lan: crate::lan::Lan,
     pub lan_open: bool,
     pub lan_url: usize,
+    /// Partition manager.
+    pub disk_open: bool,
+    pub disk_ui: crate::disk_ui::DiskUi,
+    /// Drive being renamed: (letter, new name, longest name its file system takes).
+    pub drive_rename: Option<(char, String, usize)>,
+    /// Rename/eject results from background threads: (message, error).
+    drive_msgs: Arc<Mutex<Vec<(String, bool)>>>,
+    /// Drives being ejected (their rows show it).
+    pub ejecting: Arc<Mutex<Vec<char>>>,
     /// Last LAN request we flashed the taskbar for.
     pub lan_attention: u64,
     /// Set by an OLE drag-out: release the pointer in egui next frame.
@@ -445,6 +459,11 @@ impl App {
             lan: crate::lan::Lan::new(ctx.clone()),
             lan_open: false,
             lan_url: 0,
+            disk_open: false,
+            disk_ui: Default::default(),
+            drive_rename: None,
+            drive_msgs: Default::default(),
+            ejecting: Default::default(),
             lan_attention: 0,
             release_pointer: false,
             last_pointer: Pos2::ZERO,
@@ -1187,6 +1206,13 @@ impl App {
                 self.font_rx = None;
             }
         }
+        let msgs: Vec<(String, bool)> = std::mem::take(&mut *self.drive_msgs.lock().unwrap());
+        if !msgs.is_empty() {
+            for (m, e) in msgs {
+                self.toast(m, e);
+            }
+            self.drives_at = Instant::now() - Duration::from_secs(60);
+        }
         // Drives: refresh every few seconds off-thread.
         if self.drives_at.elapsed() > Duration::from_secs(5) {
             self.drives_at = Instant::now();
@@ -1397,6 +1423,23 @@ impl App {
                     }
                 }
                 Action::Toast(t) => self.toast(t, false),
+                Action::OpenDisks => self.disk_open = true,
+                Action::RenameDrive(l) => {
+                    let d = self.drives.lock().unwrap().iter().find(|d| d.letter == l).cloned();
+                    if let Some(d) = d {
+                        let max = match shell::volume_fs(&d.root).to_uppercase().as_str() {
+                            "FAT32" | "FAT" => 11,
+                            "EXFAT" => 15,
+                            _ => 32,
+                        };
+                        self.drive_rename = Some((l, d.label.clone(), max));
+                    }
+                }
+                Action::FormatDrive(l) => {
+                    self.disk_ui.open_format(l, ctx);
+                    self.disk_open = true;
+                }
+                Action::EjectDrive(l) => self.eject_drive(l, ctx),
                 Action::OpenLan => {
                     self.lan.start();
                     self.lan_open = true;
@@ -2248,6 +2291,9 @@ impl App {
             if widgets::menu_item(ui, &pal, ty, Some(Icon::Airdrop.into()), "Transferência local…", "", false).clicked() {
                 acts.push(Action::OpenLan);
             }
+            if widgets::menu_item(ui, &pal, ty, Some(Icon::HardDrive.into()), "Gerenciador de partições…", "", false).clicked() {
+                acts.push(Action::OpenDisks);
+            }
             widgets::menu_separator(ui, &pal);
             if widgets::menu_check(ui, &pal, ty, "Mostrar itens ocultos", self.settings.show_hidden).clicked() {
                 toggle_hidden = true;
@@ -2358,6 +2404,9 @@ impl App {
         if self.icon_pick.is_some() {
             self.icon_picker(ctx);
         }
+        if self.drive_rename.is_some() {
+            self.drive_rename_dialog(ctx);
+        }
         self.job_cards(ctx);
         self.update_card(ctx);
         if self.settings_open {
@@ -2365,6 +2414,9 @@ impl App {
         }
         if self.lan_open {
             crate::lan_ui::panel(self, ctx);
+        }
+        if self.disk_open {
+            crate::disk_ui::panel(self, ctx);
         }
         if self.lan.running() {
             crate::lan_ui::approvals(self, ctx);
@@ -2889,4 +2941,101 @@ pub fn child(ui: &mut Ui, rect: Rect) -> Ui {
 #[allow(dead_code)]
 pub fn dot(p: &egui::Painter, c: Pos2, color: Color32) {
     p.circle_filled(c, 4.0, color);
+}
+
+impl App {
+    /// Safely remove a USB drive: leave it first so nothing of ours holds it open.
+    fn eject_drive(&mut self, letter: char, ctx: &egui::Context) {
+        let root = PathBuf::from(format!("{letter}:\\"));
+        let on_drive = |loc: &Location| matches!(loc, Location::Dir(d) if d.starts_with(&root)) || matches!(loc, Location::Search { root: r, .. } if r.starts_with(&root));
+        if on_drive(&self.p.loc) {
+            self.navigate(Location::Overview);
+        }
+        for t in &mut self.tabs {
+            for p in &mut t.panes {
+                if on_drive(&p.loc) {
+                    p.loc = Location::Overview;
+                }
+            }
+        }
+        {
+            let mut e = self.ejecting.lock().unwrap();
+            if e.contains(&letter) {
+                return;
+            }
+            e.push(letter);
+        }
+        let (msgs, ejecting, ctx) = (self.drive_msgs.clone(), self.ejecting.clone(), ctx.clone());
+        let name = self.drives.lock().unwrap().iter().find(|d| d.letter == letter).map(|d| d.title()).unwrap_or_else(|| format!("{letter}:"));
+        std::thread::spawn(move || {
+            // Let the views drop what they were reading from the drive.
+            std::thread::sleep(Duration::from_millis(300));
+            let r = crate::disk::win::eject(letter);
+            msgs.lock().unwrap().push(match r {
+                Ok(()) => (format!("{name} pode ser removido com segurança"), false),
+                Err(e) => (e, true),
+            });
+            ejecting.lock().unwrap().retain(|&l| l != letter);
+            ctx.request_repaint();
+        });
+    }
+
+    fn drive_rename_dialog(&mut self, ctx: &egui::Context) {
+        let (pal, ty) = (self.pal.clone(), self.ty);
+        let Some((letter, mut text, max)) = self.drive_rename.clone() else { return };
+        let mut result = None;
+        let modal = egui::Modal::new(Id::unique("nx-drive-rename"))
+            .backdrop_color(Color32::from_black_alpha(if pal.dark { 110 } else { 60 }))
+            .frame(egui::Frame::new().fill(pal.elevated).corner_radius(cr(sp::R_XL)).inner_margin(sp::S3 as i8).stroke(Stroke::new(1.0, pal.elevated_border)))
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.spacing_mut().item_spacing.y = sp::S1;
+                ui.label(egui::RichText::new(format!("Renomear a unidade {letter}:")).font(ty.title()).color(pal.text));
+                ui.label(egui::RichText::new(format!("Até {max} caracteres.")).font(ty.caption()).color(pal.text_3));
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut text)
+                        .font(ty.body())
+                        .text_color(pal.text)
+                        .background_color(pal.input_bg)
+                        .char_limit(max)
+                        .margin(egui::Margin::symmetric(sp::S1 as i8, sp::HALF as i8))
+                        .desired_width(f32::INFINITY),
+                );
+                if !r.has_focus() && !ui.memory(|m| m.focused().is_some()) {
+                    r.request_focus();
+                }
+                ui.add_space(sp::S1);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::button(ui, &pal, ty, "Renomear", true, false).clicked() {
+                        result = Some(true);
+                    }
+                    if widgets::button(ui, &pal, ty, "Cancelar", false, false).clicked() {
+                        result = Some(false);
+                    }
+                });
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                    result = Some(true);
+                }
+            });
+        if modal.should_close() && result.is_none() {
+            result = Some(false);
+        }
+        match result {
+            None => self.drive_rename = Some((letter, text, max)),
+            Some(false) => self.drive_rename = None,
+            Some(true) => {
+                self.drive_rename = None;
+                let name: String = text.trim().chars().take(max).collect();
+                let (msgs, hwnd, ctx) = (self.drive_msgs.clone(), self.hwnd, ctx.clone());
+                std::thread::spawn(move || {
+                    let r = crate::disk::win::set_label(letter, &name, hwnd);
+                    msgs.lock().unwrap().push(match r {
+                        Ok(()) => (format!("Unidade {letter}: renomeada"), false),
+                        Err(e) => (e, true),
+                    });
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
 }

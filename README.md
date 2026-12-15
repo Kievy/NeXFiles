@@ -38,6 +38,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | 🪟 **Painel duplo** | `Ctrl+D` mostra duas pastas lado a lado; arraste entre elas ou use `Shift+F5` (copiar) e `Shift+F6` (mover). |
 | 🔎 **Busca indexada** | Índice próprio dos nomes de arquivo, criado em segundo plano. Resultados instantâneos em todo o disco. |
 | 📡 **Transferência local** | No estilo do LocalSend e 100% offline: QR code para o celular, descoberta automática de outros PCs e nada é transferido sem você aceitar. |
+| 💽 **Gerenciador de partições** | Mapa de todos os discos com espaço usado. **Redimensionar e mover** (inclusive quando o Windows deixa “Estender volume” desativado: a partição é movida até o espaço livre), **mesclar** duas partições ou somar espaço não alocado, **criar** em espaço livre ou a partir de uma partição existente, **excluir**, **formatar** em NTFS, exFAT, FAT32 (também acima de 32 GB), Ext4, Ext3 ou Ext2 e **converter** entre NTFS e FAT32 mantendo os arquivos. As partições do Windows e de inicialização ficam protegidas. Pelo botão direito nos discos da barra lateral: **renomear**, **formatar** e **ejetar** pendrives e discos USB com segurança. |
 | 🖱️ **Seleção por arrasto** | Arraste em uma área vazia para selecionar vários itens; `Ctrl`/`Shift` somam à seleção. |
 | 📌 **Fixados** | Fixe pastas na barra lateral pelo menu ou arrastando-as; arraste para reordenar. |
 | 🕘 **Recentes** | Arquivos e pastas usados recentemente, com opção de remover um item ou limpar tudo. |
@@ -143,6 +144,7 @@ As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de bu
 | `src/index.rs` | Índice de busca (varredura paralela, cache em disco) |
 | `src/lan.rs` | Transferência local: servidor HTTP, API, descoberta UDP, cliente PC↔PC |
 | `src/lan_ui.rs` | Painel de transferência (QR code) e pedidos de aprovação |
+| `src/disk/` / `src/disk_ui.rs` | Gerenciador de partições: leitura dos discos, formatadores FAT32 e ext2/3/4 próprios, mover dados entre posições, processo elevado (`--nx-disk`) que aplica as operações, e a janela |
 | `assets/lan/index.html` | Página servida aos celulares/navegadores |
 | `src/theme.rs` / `src/widgets.rs` | Paleta, tipografia, espaçamentos (grade de 8 pt) e widgets próprios |
 
@@ -151,11 +153,12 @@ As configurações ficam em `%APPDATA%\NeXFiles\settings.json` e o índice de bu
 <details>
 <summary><b>Ícones</b></summary>
 
-Ícones de interface: [Reicon](https://reicon.dev/) (`reicon`) e glifos de tipos de arquivo (`reicon-file`), licença MIT.
-Para regenerar a partir dos pacotes npm:
+Ícones: [Keyline Icons](https://keylineicons.com/) (estilos *stroke* e *fill*), licença MIT (`assets/icons/LICENSE-keyline-icons.txt`). Os logotipos de linguagens em `assets/filetypes` vêm do pacote `reicon-file` (MIT).
+Para regenerar a partir do repositório do Keyline:
 
 ```powershell
-python tools/extract_icons.py <reicon/package> <reicon-file/package>
+git clone https://github.com/keyline-icons/keyline-icons
+python tools/keyline_icons.py keyline-icons
 ```
 
 O ícone do app (`assets/app-icon.svg`) é convertido em `app.ico` por `tools/icongen`:

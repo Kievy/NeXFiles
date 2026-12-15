@@ -474,7 +474,7 @@ fn about(app: &mut App, ui: &mut Ui) {
     ui.add_space(sp::S2);
     for line in [
         "Gerenciador de arquivos rápido e leve para Windows, escrito em Rust.",
-        "Interface: egui · Ícones: Reicon (reicon.dev, licença MIT)",
+        "Interface: egui · Ícones: Keyline Icons (keylineicons.com, licença MIT)",
         "Miniaturas e operações de arquivo usam o shell do Windows.",
     ] {
         ui.label(egui::RichText::new(line).font(ty.body()).color(pal.text_2));

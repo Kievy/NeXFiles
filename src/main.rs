@@ -2,6 +2,7 @@
 
 mod app;
 mod archive;
+mod disk;
 mod fileops;
 mod jobs;
 mod fonts;
@@ -15,6 +16,7 @@ mod lan;
 mod media;
 mod pdf;
 mod lan_ui;
+mod disk_ui;
 mod tabs;
 mod update;
 mod overview;

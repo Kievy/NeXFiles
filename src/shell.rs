@@ -425,6 +425,10 @@ pub struct Drive {
     pub kind: DriveKind,
     pub total: u64,
     pub free: u64,
+    /// Holds Windows: no formatting or ejecting.
+    pub system: bool,
+    /// On a USB/removable disk that "Ejetar" can safely remove.
+    pub ejectable: bool,
 }
 
 impl Drive {
@@ -448,6 +452,16 @@ impl Drive {
     }
 }
 
+/// File system name of a drive ("NTFS", "FAT32", …).
+pub fn volume_fs(root: &Path) -> String {
+    let w = wide(root);
+    let mut fs = [0u16; 64];
+    match unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), None, None, None, None, Some(&mut fs)) } {
+        Ok(()) => String::from_utf16_lossy(&fs[..fs.iter().position(|&c| c == 0).unwrap_or(0)]),
+        Err(_) => String::new(),
+    }
+}
+
 pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
     let w = wide(path);
     let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
@@ -458,6 +472,7 @@ pub fn disk_space(path: &Path) -> Option<(u64, u64)> {
 /// Enumerate drives. Can block briefly on network/optical drives: call off-thread.
 pub fn drives() -> Vec<Drive> {
     let mask = unsafe { GetLogicalDrives() };
+    let sys = crate::disk::win::windows_letter();
     let mut out = Vec::new();
     for i in 0..26u32 {
         if mask & (1 << i) == 0 {
@@ -477,15 +492,17 @@ pub fn drives() -> Vec<Drive> {
         let label = unsafe { GetVolumeInformationW(PCWSTR(w.as_ptr()), Some(&mut name), None, None, None, None) }
             .ok()
             .map(|_| String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]));
+        let system = sys == Some(letter);
+        let ejectable = !system && (kind == DriveKind::Removable || (kind == DriveKind::Fixed && crate::disk::win::removable_letter(letter)));
         let Some((free, total)) = disk_space(&root) else {
             // No media in the drive.
             if kind == DriveKind::Optical || kind == DriveKind::Removable {
                 continue;
             }
-            out.push(Drive { root, letter, label: label.unwrap_or_default(), kind, total: 0, free: 0 });
+            out.push(Drive { root, letter, label: label.unwrap_or_default(), kind, total: 0, free: 0, system, ejectable });
             continue;
         };
-        out.push(Drive { root, letter, label: label.unwrap_or_default(), kind, total, free });
+        out.push(Drive { root, letter, label: label.unwrap_or_default(), kind, total, free, system, ejectable });
     }
     out
 }

@@ -1,6 +1,6 @@
 [package]
 name = "nexfiles"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 description = "NeXFiles - a fast, lightweight file explorer for Windows"
 license = "MIT"
@@ -19,6 +19,10 @@ qrcode = { version = "0.14", default-features = false }
 windows-core = "0.101"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+fatfs = "0.3.6"
+ext4-view = "1.0"
 
 [build-dependencies]
 winresource = "0.1"
@@ -59,6 +63,11 @@ features = [
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
+  "Win32_System_Ioctl",
+  "Win32_System_IO",
+  "Win32_System_SystemInformation",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
   "Foundation",
   "Data_Pdf",
   "Storage",
