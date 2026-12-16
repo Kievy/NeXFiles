@@ -10,18 +10,19 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 struct Reporter {
-    path: PathBuf,
+    out: std::fs::File,
     st: Status,
     last: Instant,
 }
 
 impl Reporter {
+    /// Send the status to the app, one JSON line per update.
     fn save(&mut self) {
-        let tmp = self.path.with_extension("tmp");
-        if let Ok(j) = serde_json::to_vec(&self.st) {
-            if std::fs::write(&tmp, j).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.path);
-            }
+        use std::io::Write;
+        if let Ok(mut j) = serde_json::to_vec(&self.st) {
+            j.push(b'\n');
+            let _ = self.out.write_all(&j);
+            let _ = self.out.flush();
         }
         self.last = Instant::now();
     }
@@ -42,33 +43,119 @@ impl Reporter {
     }
 }
 
+/// A plan is running: the helper must not quit halfway through one.
+static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--nx-disk-host <pipe> <app pid> <app user sid>`: serve plans from the app
+/// until it closes (see session.rs).
 pub fn host_main(args: &[String]) -> i32 {
-    let (Some(path), Some(plan)) = (args.first(), args.get(1)) else { return 2 };
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::io::FromRawHandle;
+    use std::sync::atomic::Ordering;
+    let (Some(pipe), Some(Ok(app)), Some(sid)) = (args.first(), args.get(1).map(|a| a.parse::<u32>()), args.get(2)) else { return 2 };
     // Let NeXFiles bring itself back to the front (this process has no window).
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    let plan: Plan = match unhex(plan).and_then(|b| serde_json::from_slice(&b).ok()) {
-        Some(p) => p,
-        None => return 2,
-    };
-    let mut r = Reporter { path: PathBuf::from(path), st: Status { steps: plan.ops.len(), frac: -1.0, ..Default::default() }, last: Instant::now() };
+    // Quit with the app, but never in the middle of a plan.
+    let app_proc = unsafe { windows::Win32::System::Threading::OpenProcess(windows::Win32::System::Threading::PROCESS_SYNCHRONIZE, false, app) };
+    let Ok(app_proc) = app_proc else { return 2 };
+    let app_proc = app_proc.0 as usize;
+    std::thread::spawn(move || {
+        unsafe {
+            let h = windows::Win32::Foundation::HANDLE(app_proc as *mut _);
+            windows::Win32::System::Threading::WaitForSingleObject(h, windows::Win32::System::Threading::INFINITE);
+        }
+        while BUSY.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::process::exit(0);
+    });
+    let Some(h) = serve_pipe(pipe, sid, app) else { return 3 };
+    let file = unsafe { std::fs::File::from_raw_handle(h as *mut _) };
+    let Ok(out) = file.try_clone() else { return 3 };
+    let mut input = BufReader::new(file);
+    let mut r = Reporter { out, st: Status::default(), last: Instant::now() };
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return 0, // the app is gone
+            Ok(_) => {}
+        }
+        let Ok(plan) = serde_json::from_str::<Plan>(line.trim()) else { continue };
+        BUSY.store(true, Ordering::SeqCst);
+        r.st = Status { steps: plan.ops.len(), frac: -1.0, ..Default::default() };
+        run_plan(&plan, &mut r);
+        BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+fn run_plan(plan: &Plan, r: &mut Reporter) {
     for (i, op) in plan.ops.iter().enumerate() {
         r.st.step = i;
         r.text(op.describe());
-        if let Err(e) = run(op, &mut r) {
+        if let Err(e) = run(op, r) {
             r.st.error = Some(e);
             r.st.done = true;
             r.save();
-            return 1;
+            return;
         }
     }
     r.st.step = plan.ops.len();
     r.st.done = true;
     r.st.frac = 1.0;
     r.text("Concluído");
-    0
+}
+
+/// Create the pipe so that only the app's user (and admins) can open it,
+/// wait for the app, and check that it really is the app.
+fn serve_pipe(name: &str, sid: &str, app: u32) -> Option<usize> {
+    use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+    use windows::Win32::System::Pipes::*;
+    if !sid.starts_with("S-1-") || !sid.chars().all(|c| c.is_ascii_digit() || c == '-' || c == 'S') {
+        return None;
+    }
+    // System and admins: full; the app's user: read/write; medium integrity
+    // may write (the app isn't elevated).
+    let sddl = crate::shell::wide(&format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)"));
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(windows::core::PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut sd, None) }.ok()?;
+    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+    let w = crate::shell::wide(name);
+    let h = unsafe {
+        CreateNamedPipeW(
+            windows::core::PCWSTR(w.as_ptr()),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            64 * 1024,
+            64 * 1024,
+            0,
+            Some(&sa),
+        )
+    };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+    if h.is_invalid() {
+        return None;
+    }
+    let conn = unsafe { ConnectNamedPipe(h, None) };
+    if let Err(e) = conn {
+        if e.code() != ERROR_PIPE_CONNECTED.to_hresult() {
+            return None;
+        }
+    }
+    let mut client = 0u32;
+    if unsafe { GetNamedPipeClientProcessId(h, &mut client) }.is_err() || client != app {
+        return None;
+    }
+    Some(h.0 as usize)
 }
 
 fn run(op: &Op, r: &mut Reporter) -> Result<(), String> {
@@ -79,6 +166,7 @@ fn run(op: &Op, r: &mut Reporter) -> Result<(), String> {
         Op::Resize { disk, offset, new_offset, new_size } => resize(*disk, *offset, *new_offset, *new_size, r),
         Op::CopyInto { disk, from, into, folder } => copy_into(*disk, *from, *into, folder, r),
         Op::Convert { disk, offset, to } => convert(*disk, *offset, *to, r),
+        Op::Label { letter, label } => win::set_label_here(*letter, label),
     }
 }
 

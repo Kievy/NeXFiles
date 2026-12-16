@@ -1145,7 +1145,8 @@ fn dialog_view(st: &mut DiskUi, ui: &mut Ui, pal: &Palette, ty: Type, hwnd: crat
     ui.horizontal(|ui| {
         let note = match &apply {
             Some((_, ops, _, _)) if ops.len() == 1 && disk::local::can(&ops[0], &st.disks).is_some() => "Pendrives e cartões são formatados aqui mesmo, sem pedir permissão.",
-            _ => "O Windows vai pedir permissão de administrador.",
+            _ if disk::session::ready() => "Permissão de administrador já concedida nesta sessão.",
+            _ => "O Windows pede permissão de administrador só na primeira alteração da sessão.",
         };
         label(ui, note, ty.caption(), pal.text_3);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

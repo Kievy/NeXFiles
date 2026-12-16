@@ -2,14 +2,15 @@
 //! operations the UI can ask for, and the elevated worker that runs them.
 //!
 //! Reading layouts works for a normal user. Changing anything runs in a copy
-//! of this executable started with "Executar como administrador"
-//! (`--nx-disk`), which reports progress through a small JSON status file.
+//! of this executable started once per session as administrator
+//! (`--nx-disk-host`, see session.rs); it reports progress over a pipe.
 
 pub mod dev;
 pub mod ext;
 pub mod fat32;
 pub mod local;
 pub mod mover;
+pub mod session;
 pub mod win;
 pub mod worker;
 
@@ -360,6 +361,8 @@ pub enum Op {
     CopyInto { disk: u32, from: u64, into: u64, folder: String },
     /// Change file system keeping the files.
     Convert { disk: u32, offset: u64, to: Fs },
+    /// Rename a volume (fixed disks need admin for it).
+    Label { letter: char, label: String },
 }
 
 impl Op {
@@ -374,6 +377,7 @@ impl Op {
             }
             Op::CopyInto { .. } => "Copiar os arquivos".into(),
             Op::Convert { to, .. } => format!("Converter para {}", to.name()),
+            Op::Label { letter, .. } => format!("Renomear a unidade {letter}:"),
         }
     }
 }
@@ -406,81 +410,10 @@ pub struct Run {
     pub status: Arc<Mutex<Status>>,
 }
 
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-pub fn unhex(s: &str) -> Option<Vec<u8>> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
-}
-
-/// Start the elevated worker on `plan` (Windows asks for permission).
+/// Run `plan` with admin rights: in this session's helper, which Windows
+/// asks permission for only the first time.
 pub fn launch(plan: Plan, hwnd: crate::shell::Hwnd, ctx: eframe::egui::Context) -> Result<Run, String> {
-    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    use windows::core::PCWSTR;
-
-    let status_path = std::env::temp_dir().join(format!("nexfiles-disk-{}-{}.json", std::process::id(), crate::util::now_nanos()));
-    let _ = std::fs::remove_file(&status_path);
-    let json = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
-    let params = format!("--nx-disk \"{}\" {}", status_path.display(), hex(&json));
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (verb, file, par) = (crate::shell::wide("runas"), crate::shell::wide(&exe), crate::shell::wide(&params));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        hwnd: hwnd.get(),
-        lpVerb: PCWSTR(verb.as_ptr()),
-        lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR(par.as_ptr()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
-        // 1223: the user said no to the permission prompt.
-        return Err(if e.code().0 as u32 & 0xFFFF == 1223 { "É preciso permitir o acesso de administrador para alterar discos.".into() } else { e.message() });
-    }
-    let proc = info.hProcess.0 as usize;
-    let status = Arc::new(Mutex::new(Status { steps: plan.ops.len(), text: "Iniciando…".into(), frac: -1.0, ..Default::default() }));
-    let st = status.clone();
-    std::thread::spawn(move || {
-        let h = windows::Win32::Foundation::HANDLE(proc as *mut _);
-        let read = |st: &Arc<Mutex<Status>>| {
-            if let Ok(s) = std::fs::read(&status_path) {
-                if let Ok(s) = serde_json::from_slice::<Status>(&s) {
-                    *st.lock().unwrap() = s;
-                }
-            }
-        };
-        // The permission prompt (and Windows reacting to volumes coming and
-        // going) can leave another window in front: take the focus back.
-        let front = |ctx: &eframe::egui::Context| ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
-        front(&ctx);
-        loop {
-            let exited = unsafe { WaitForSingleObject(h, 200) } == WAIT_OBJECT_0;
-            read(&st);
-            ctx.request_repaint();
-            if exited {
-                let mut code = 0u32;
-                unsafe {
-                    let _ = GetExitCodeProcess(h, &mut code);
-                    let _ = CloseHandle(h);
-                }
-                let mut s = st.lock().unwrap();
-                if !s.done {
-                    s.done = true;
-                    s.error.get_or_insert_with(|| format!("O processo de disco terminou inesperadamente (código {code})."));
-                }
-                break;
-            }
-        }
-        let _ = std::fs::remove_file(&status_path);
-        front(&ctx);
-        ctx.request_repaint();
-    });
-    Ok(Run { plan, status })
+    session::launch(plan, hwnd, Some(ctx))
 }
 
 /// Read every disk (no admin needed).
@@ -520,8 +453,9 @@ mod tests {
     #[test]
     fn plan_roundtrip() {
         let p = Plan { title: "x".into(), ops: vec![Op::Create { disk: 2, offset: MB, size: 5 * GB, fs: Fs::Ext4, label: "ção".into() }] };
-        let h = hex(&serde_json::to_vec(&p).unwrap());
-        let back: Plan = serde_json::from_slice(&unhex(&h).unwrap()).unwrap();
+        let line = serde_json::to_string(&p).unwrap();
+        assert!(!line.contains('\n'), "one plan per line on the pipe");
+        let back: Plan = serde_json::from_str(&line).unwrap();
         assert_eq!(back.ops, p.ops);
     }
 

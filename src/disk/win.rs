@@ -501,63 +501,29 @@ pub fn eject(letter: char) -> Result<(), String> {
 
 /// Rename a volume. Fixed disks need admin: then `label.exe` runs elevated.
 pub fn set_label(letter: char, label: &str, hwnd: crate::shell::Hwnd) -> Result<(), String> {
-    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WAIT_OBJECT_0};
+    use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
     let root = wide(format!("{letter}:\\").as_str());
     let name = wide(label);
     match unsafe { SetVolumeLabelW(PCWSTR(root.as_ptr()), PCWSTR(name.as_ptr())) } {
-        Ok(()) => return Ok(()),
-        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {}
-        Err(e) => return Err(format!("Não foi possível renomear: {}", e.message())),
-    }
-    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
-    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    // -EncodedCommand: the label goes through untouched by command-line quoting.
-    let script = format!(
-        "$ErrorActionPreference='Stop'; try {{ Set-Volume -DriveLetter {letter} -NewFileSystemLabel '{}' }} catch {{ exit 1 }}",
-        label.replace('\'', "''")
-    );
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-    let enc = base64(&utf16);
-    let (verb, file) = (wide("runas"), wide("powershell.exe"));
-    let params = wide(format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {enc}").as_str());
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        hwnd: hwnd.get(),
-        lpVerb: PCWSTR(verb.as_ptr()),
-        lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR(params.as_ptr()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
-        return Err(if e.code().0 as u32 & 0xFFFF == 1223 { "É preciso permitir o acesso de administrador para renomear esta unidade.".into() } else { e.message() });
-    }
-    let h = Handle(info.hProcess);
-    let mut code = 1u32;
-    unsafe {
-        if WaitForSingleObject(h.0, INFINITE) == WAIT_OBJECT_0 {
-            let _ = GetExitCodeProcess(h.0, &mut code);
+        Ok(()) => Ok(()),
+        // Fixed disks: through the session's admin helper.
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            let plan = Plan { title: String::new(), ops: vec![Op::Label { letter, label: label.to_string() }] };
+            super::session::run_blocking(plan, hwnd)
         }
+        Err(e) => Err(format!("Não foi possível renomear: {}", e.message())),
     }
-    if code == 0 { Ok(()) } else { Err("O Windows não aceitou esse nome para a unidade.".into()) }
 }
 
-fn base64(b: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
-        }
-    }
-    out
+/// Rename in this (elevated) process.
+pub fn set_label_here(letter: char, label: &str) -> Result<(), String> {
+    let root = wide(format!("{letter}:\\").as_str());
+    let name = wide(label);
+    unsafe { SetVolumeLabelW(PCWSTR(root.as_ptr()), PCWSTR(name.as_ptr())) }.map_err(|e| format!("O Windows não aceitou esse nome para a unidade: {}", e.message()))
 }
 
 #[cfg(test)]
-mod b64_tests {
+mod read_tests {
     use super::*;
 
     #[test]
@@ -584,12 +550,5 @@ mod b64_tests {
             });
             println!("{l}: removable={} target={r:?}", super::removable_letter(l));
         }
-    }
-
-    #[test]
-    fn encodes() {
-        assert_eq!(super::base64(b"Man"), "TWFu");
-        assert_eq!(super::base64(b"Ma"), "TWE=");
-        assert_eq!(super::base64(b"M"), "TQ==");
     }
 }
