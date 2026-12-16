@@ -46,6 +46,10 @@ pub struct DiskUi {
     error: Option<String>,
     /// Open the Format dialog for this drive letter once the disks load.
     format_letter: Option<char>,
+    loading_since: Option<std::time::Instant>,
+    /// A format is starting on this drive: the app moves its views away
+    /// from it so nothing of ours keeps the volume busy.
+    pub leave: Option<char>,
 }
 
 impl DiskUi {
@@ -57,11 +61,25 @@ impl DiskUi {
             ctx.request_repaint();
         });
         self.loading = Some(rx);
+        self.loading_since = Some(std::time::Instant::now());
+        self.error = None;
     }
 
     fn poll(&mut self) {
         if let Some(rx) = &self.loading {
-            if let Ok(d) = rx.try_recv() {
+            let got = match rx.try_recv() {
+                Ok(d) => Some(d),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // The reading thread died: say so instead of loading forever.
+                    self.loading = None;
+                    self.loaded = true;
+                    self.format_letter = None;
+                    self.error = Some("Não foi possível ler os discos deste computador. Tente Atualizar.".into());
+                    return;
+                }
+            };
+            if let Some(d) = got {
                 self.disks = d;
                 self.loading = None;
                 self.loaded = true;
@@ -523,6 +541,24 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
         st.refresh(ctx);
     }
     st.poll();
+    // A format that Windows refused without admin: redo it with the prompt.
+    if let Some(run) = &st.run {
+        let retry = {
+            let s = run.status.lock().unwrap();
+            s.done && s.admin
+        };
+        if retry {
+            let plan = run.plan.clone();
+            st.run = None;
+            match disk::launch(plan, hwnd, ctx.clone()) {
+                Ok(r) => st.run = Some(r),
+                Err(e) => st.error = Some(e),
+            }
+        }
+    }
+    if let Some(l) = st.leave.take() {
+        app.leave_drive(l);
+    }
     let mut close = false;
     let screen = ctx.content_rect();
     let max_h = (screen.height() - sp::S6 * 2.0).max(360.0);
@@ -598,13 +634,26 @@ pub fn panel(app: &mut App, ctx: &egui::Context) {
 }
 
 fn main_view(st: &mut DiskUi, ui: &mut Ui, pal: &Palette, ty: Type, max_h: f32) {
+    let slow = st.loading_since.is_some_and(|t| t.elapsed().as_secs() >= 8);
     if st.disks.is_empty() {
         block(pal).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let t = if st.loading.is_some() { "Lendo os discos…" } else { "Nenhum disco encontrado" };
+            let t = match (&st.loading, &st.error) {
+                (Some(_), _) if slow => "Lendo os discos… algum disco está demorando para responder.",
+                (Some(_), _) => "Lendo os discos…",
+                (None, Some(e)) => e.as_str(),
+                (None, None) => "Nenhum disco encontrado",
+            };
             label(ui, t, ty.body(), pal.text_2);
         });
+        if st.loading.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
         return;
+    }
+    if let Some(e) = &st.error {
+        note(ui, pal, ty, e, true);
+        ui.add_space(sp::S1);
     }
     let mut clicked = None;
     egui::ScrollArea::vertical().max_height(max_h - 300.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -1094,7 +1143,11 @@ fn dialog_view(st: &mut DiskUi, ui: &mut Ui, pal: &Palette, ty: Type, hwnd: crat
     widgets::hairline(ui.painter(), pos2(ui.max_rect().min.x, ui.cursor().min.y), pos2(ui.max_rect().max.x, ui.cursor().min.y), pal.separator);
     ui.add_space(sp::S2);
     ui.horizontal(|ui| {
-        label(ui, "O Windows vai pedir permissão de administrador.", ty.caption(), pal.text_3);
+        let note = match &apply {
+            Some((_, ops, _, _)) if ops.len() == 1 && disk::local::can(&ops[0], &st.disks).is_some() => "Pendrives e cartões são formatados aqui mesmo, sem pedir permissão.",
+            _ => "O Windows vai pedir permissão de administrador.",
+        };
+        label(ui, note, ty.caption(), pal.text_3);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some((text, ops, enabled, danger)) = apply {
                 let r = ui.add_enabled_ui(enabled, |ui| widgets::button(ui, pal, ty, &text, true, danger)).inner;
@@ -1114,7 +1167,15 @@ fn dialog_view(st: &mut DiskUi, ui: &mut Ui, pal: &Palette, ty: Type, hwnd: crat
     }
     if let Some(mut plan) = plan {
         plan.title = plan.ops.first().map(|o| o.describe()).unwrap_or_default();
-        match disk::launch(plan, hwnd, ui.ctx().clone()) {
+        if let Some(l) = plan.ops.iter().find_map(|op| match op {
+            Op::Format { disk, offset, .. } => st.disk(*disk).and_then(|d| d.part_at(*offset)).and_then(|p| p.vol.as_ref()).and_then(|v| v.letter),
+            _ => None,
+        }) {
+            st.leave = Some(l);
+        }
+        // Pendrives and memory cards format right here, without the prompt.
+        let local = disk::local::launch(&plan, &st.disks, ui.ctx().clone());
+        match local.map(Ok).unwrap_or_else(|| disk::launch(plan, hwnd, ui.ctx().clone())) {
             Ok(run) => {
                 st.run = Some(run);
                 st.error = None;

@@ -41,6 +41,7 @@ fn main() -> eframe::Result {
     if let Some(code) = host::dispatch() {
         std::process::exit(code);
     }
+    crash_log();
     let settings = settings::Settings::load();
     let [w, h] = settings.window_size;
     let viewport = egui::ViewportBuilder::default()
@@ -61,4 +62,20 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("NeXFiles", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, settings)))))
+}
+
+/// Append every panic to `%LOCALAPPDATA%\NeXFiles\crash.log`, so a crash
+/// on someone else's PC leaves something to look at.
+fn crash_log() {
+    std::panic::set_hook(Box::new(|info| {
+        let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("NeXFiles")) else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        let thread = std::thread::current().name().unwrap_or("?").to_string();
+        let when = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let line = format!("[{when}] NeXFiles {} · thread {thread}: {info}\n", env!("CARGO_PKG_VERSION"));
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }));
 }

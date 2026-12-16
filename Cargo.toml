@@ -1,6 +1,6 @@
 [package]
 name = "nexfiles"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "NeXFiles - a fast, lightweight file explorer for Windows"
 license = "MIT"
@@ -66,6 +66,7 @@ features = [
   "Win32_System_Ioctl",
   "Win32_System_IO",
   "Win32_System_SystemInformation",
+  "Win32_System_LibraryLoader",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Properties",
   "Foundation",
@@ -78,7 +79,7 @@ features = [
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true
 
 [profile.dev.package."*"]

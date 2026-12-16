@@ -65,9 +65,18 @@ fn ioctl_grow(h: &Handle, code: u32, input: Option<&[u8]>, start: usize) -> io::
     }
 }
 
+/// Read a plain Win32 structure at `at`. Drivers may return fewer bytes than
+/// the structure (an empty partition table, a volume with no extents): the
+/// missing tail reads as zeros instead of failing.
 fn read<T: Copy>(b: &[u8], at: usize) -> T {
-    assert!(at + std::mem::size_of::<T>() <= b.len());
-    unsafe { std::ptr::read_unaligned(b.as_ptr().add(at) as *const T) }
+    let size = std::mem::size_of::<T>();
+    let mut tmp = vec![0u64; size.div_ceil(8)];
+    let bytes = unsafe { std::slice::from_raw_parts_mut(tmp.as_mut_ptr() as *mut u8, size) };
+    if at < b.len() {
+        let n = (b.len() - at).min(size);
+        bytes[..n].copy_from_slice(&b[at..at + n]);
+    }
+    unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const T) }
 }
 
 pub fn drive_path(index: u32) -> String {
@@ -194,23 +203,27 @@ pub fn volume_info(guid: &str) -> Vol {
 }
 
 pub fn list_disks() -> Vec<Disk> {
-    let vols = volume_extents();
-    let mut out = Vec::new();
-    for index in 0..64u32 {
-        let Ok(h) = open(&drive_path(index), 0) else { continue };
+    let vols = std::panic::catch_unwind(volume_extents).unwrap_or_default();
+    // One odd disk or driver must not take the whole list (or the app) down.
+    (0..64u32).filter_map(|index| std::panic::catch_unwind(|| read_disk(index, &vols)).ok().flatten()).collect()
+}
+
+fn read_disk(index: u32, vols: &[(String, u32, u64, u64)]) -> Option<Disk> {
+    {
+        let h = open(&drive_path(index), 0).ok()?;
         let mut g = [0u8; 256];
-        let Ok(_) = ioctl(&h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, None, &mut g) else { continue };
-        let geo: DISK_GEOMETRY_EX = read(&g, 0);
+        let n = ioctl(&h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, None, &mut g).ok()?;
+        let geo: DISK_GEOMETRY_EX = read(&g[..n], 0);
         let size = geo.DiskSize as u64;
-        let sector = geo.Geometry.BytesPerSector.max(512);
+        let sector = geo.Geometry.BytesPerSector.clamp(512, 65536);
         if size == 0 {
-            continue; // card reader without a card
+            return None; // card reader without a card
         }
         let (model, bus, removable) = device_info(&h);
         let raw = layout(&h).unwrap_or(RawLayout { style: Style::Raw, usable: None, parts: Vec::new() });
         let mut parts = Vec::new();
         for p in &raw.parts {
-            if p.PartitionLength <= 0 {
+            if p.PartitionLength <= 0 || p.StartingOffset < 0 || (p.StartingOffset as u64).saturating_add(p.PartitionLength as u64) > size {
                 continue;
             }
             let kind = if p.PartitionStyle == PARTITION_STYLE_GPT {
@@ -230,12 +243,11 @@ pub fn list_disks() -> Vec<Disk> {
                 p.logical = ext.iter().any(|&(s, e)| p.offset > s && p.end() <= e);
             }
         }
-        let usable = raw.usable.unwrap_or((sector as u64, size));
+        let usable = raw.usable.map(|(a, b)| (a.min(size), b.clamp(a.min(size), size))).unwrap_or((sector as u64, size));
         let system = parts.iter().any(|p| p.windows());
         let dynamic = parts.iter().any(|p| p.kind == Kind::Dynamic);
-        out.push(Disk { index, model, bus, removable, size, sector, style: raw.style, usable, parts, system, dynamic });
+        Some(Disk { index, model, bus, removable, size, sector, style: raw.style, usable, parts, system, dynamic })
     }
-    out
 }
 
 // --- Elevated-only helpers ---------------------------------------------------
@@ -272,7 +284,7 @@ pub fn ntfs_ranges(guid: &str, part_len: u64) -> Result<mover::Ranges, String> {
     let clusters = data.TotalClusters as u64;
     let input = 0i64.to_le_bytes();
     let b = ioctl_grow(&h, FSCTL_GET_VOLUME_BITMAP, Some(&input), (clusters / 8 + 64) as usize + 4096).map_err(|e| e.to_string())?;
-    let bits = &b[16..];
+    let bits = b.get(16..).ok_or("O Windows não devolveu o mapa do volume.")?;
     Ok(mover::ranges_from_bitmap(bits, clusters.min(bits.len() as u64 * 8), cluster, part_len))
 }
 
@@ -546,6 +558,19 @@ fn base64(b: &[u8]) -> String {
 
 #[cfg(test)]
 mod b64_tests {
+    use super::*;
+
+    #[test]
+    fn short_buffers_read_as_zeros() {
+        // An empty GPT layout can come back shorter than the structure.
+        let b = [2u8, 0, 0, 0, 0, 0, 0, 0];
+        let v: VOLUME_DISK_EXTENTS = read(&b, 0);
+        assert_eq!(v.NumberOfDiskExtents, 2);
+        assert_eq!(v.Extents[0].ExtentLength, 0);
+        let l: DRIVE_LAYOUT_INFORMATION_EX = read(&[], 0);
+        assert_eq!(l.PartitionCount, 0);
+    }
+
     /// Prints what "Ejetar" would remove for each drive (ejects nothing).
     #[test]
     #[ignore]

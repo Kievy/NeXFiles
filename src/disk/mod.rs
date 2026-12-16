@@ -8,6 +8,7 @@
 pub mod dev;
 pub mod ext;
 pub mod fat32;
+pub mod local;
 pub mod mover;
 pub mod win;
 pub mod worker;
@@ -394,6 +395,9 @@ pub struct Status {
     pub done: bool,
     pub error: Option<String>,
     pub notes: Vec<String>,
+    /// Run here without admin and Windows said no: redo it in the worker.
+    #[serde(default)]
+    pub admin: bool,
 }
 
 /// A plan running in the elevated worker.

@@ -2945,7 +2945,8 @@ pub fn dot(p: &egui::Painter, c: Pos2, color: Color32) {
 
 impl App {
     /// Safely remove a USB drive: leave it first so nothing of ours holds it open.
-    fn eject_drive(&mut self, letter: char, ctx: &egui::Context) {
+    /// Move every view off drive `letter` (before ejecting or formatting it).
+    pub fn leave_drive(&mut self, letter: char) {
         let root = PathBuf::from(format!("{letter}:\\"));
         let on_drive = |loc: &Location| matches!(loc, Location::Dir(d) if d.starts_with(&root)) || matches!(loc, Location::Search { root: r, .. } if r.starts_with(&root));
         if on_drive(&self.p.loc) {
@@ -2958,6 +2959,10 @@ impl App {
                 }
             }
         }
+    }
+
+    fn eject_drive(&mut self, letter: char, ctx: &egui::Context) {
+        self.leave_drive(letter);
         {
             let mut e = self.ejecting.lock().unwrap();
             if e.contains(&letter) {
