@@ -18,6 +18,8 @@ pub enum PickFor {
     LanDest,
     /// Files/folders to share on the local network (reopens the LAN panel).
     LanShare,
+    /// Pick one image for the pinned folder at this path.
+    PinImage(PathBuf),
 }
 
 impl PickFor {
@@ -77,6 +79,9 @@ impl FolderPick {
     }
 
     fn dest(&self) -> Option<PathBuf> {
+        if matches!(self.for_, PickFor::PinImage(_)) {
+            return self.sel.clone().filter(|p| crate::custom_icon::supported(p));
+        }
         self.sel.clone().or_else(|| (!self.cur.as_os_str().is_empty()).then(|| self.cur.clone()))
     }
 }
@@ -100,6 +105,7 @@ impl App {
         if !fp.cur.as_os_str().is_empty() {
             self.ensure_dir(&fp.cur.clone());
         }
+        let image = matches!(fp.for_, PickFor::PinImage(_));
         let mut close = false;
         let mut confirm = false;
         let mut go: Option<PathBuf> = None;
@@ -113,6 +119,7 @@ impl App {
             (kf.desktop.clone(), Icon::Monitor, "Área de Trabalho"),
             (kf.documents.clone(), Icon::DocumentText, "Documentos"),
             (kf.downloads.clone(), Icon::Download, "Downloads"),
+            (kf.pictures.clone(), Icon::Gallery, "Imagens"),
         ] {
             if let Some(p) = p {
                 places.push((icon, label.to_string(), p));
@@ -136,7 +143,8 @@ impl App {
                     let mut v: Vec<Item> = d
                         .entries
                         .iter()
-                        .filter(|e| (e.is_dir || fp.files) && e.visible(self.settings.show_hidden, self.settings.hide_protected))
+                        .filter(|e| (e.is_dir || fp.files || (image && crate::custom_icon::supported(&e.path)))
+                            && e.visible(self.settings.show_hidden, self.settings.hide_protected))
                         .map(|e| {
                             let (icon, color) = if e.is_dir { (Icon::FolderFilled.into(), pal.folder) } else { e.icon(&pal) };
                             Item { name: e.name.clone(), path: e.path.clone(), dir: e.is_dir, size: e.size, icon, color }
@@ -204,6 +212,9 @@ impl App {
                         let p = PathBuf::from(fp.path_text.trim());
                         if p.is_dir() {
                             go = Some(p);
+                        } else if image && crate::custom_icon::supported(&p) && p.is_file() {
+                            fp.sel = Some(p);
+                            confirm = true;
                         } else {
                             fp.path_text = fp.cur.display().to_string();
                         }
@@ -223,7 +234,9 @@ impl App {
                             let fill = if on { pal.selection_muted } else if resp.hovered() { pal.hover } else { Color32::TRANSPARENT };
                             ui.painter().rect_filled(r, cr(sp::R_MD), fill);
                             let ir = Rect::from_min_size(pos2(r.min.x + sp::S1, r.center().y - 8.0), vec2(sp::ICON, sp::ICON));
-                            icons::paint(ui.painter(), icon, ir, if on { pal.text } else { pal.text_2 });
+                            if !self.paint_custom(ui, path, ir) {
+                                icons::paint(ui.painter(), icon, ir, if on { pal.text } else { pal.text_2 });
+                            }
                             widgets::text_left(ui.painter(), pos2(ir.max.x + sp::S1, r.center().y), label, ty.body(), pal.text, r.max.x - ir.max.x - sp::S2);
                             if resp.clicked() {
                                 go = Some(path.clone());
@@ -249,7 +262,7 @@ impl App {
                     } else if let Some(e) = &error {
                         lui.painter().text(inner.center(), Align2::CENTER_CENTER, e, ty.small(), pal.text_3);
                     } else if folders.is_empty() && fp.naming.is_none() {
-                        let msg = if fp.files { "Pasta vazia" } else { "Nenhuma subpasta" };
+                        let msg = if image { "Nenhuma imagem compatível" } else if fp.files { "Pasta vazia" } else { "Nenhuma subpasta" };
                         lui.painter().text(inner.center(), Align2::CENTER_CENTER, msg, ty.small(), pal.text_3);
                     }
                     egui::ScrollArea::vertical().id_salt(("pick-list", fp.cur.clone())).auto_shrink([false, false]).show(&mut lui, |ui| {
@@ -302,7 +315,17 @@ impl App {
                             let fill = if on { pal.accent } else if resp.hovered() { pal.hover } else { Color32::TRANSPARENT };
                             ui.painter().rect_filled(r, cr(sp::R_SM), fill);
                             let ir = Rect::from_min_size(pos2(r.min.x + sp::S1, r.center().y - 8.0), vec2(sp::ICON, sp::ICON));
-                            icons::paint(ui.painter(), it.icon, ir, if on { Color32::WHITE } else { it.color });
+                            let thumb = if image && !it.dir && ui.is_rect_visible(r) {
+                                self.thumbs.get(path, 48, crate::thumbs::ThumbKind::Thumbnail)
+                            } else {
+                                None
+                            };
+                            if let Some((tex, size)) = thumb {
+                                let bounds = Rect::from_center_size(ir.center(), vec2(sp::S3, sp::S3));
+                                ui.painter().image(tex, crate::views::fit_rect(bounds, size), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+                            } else {
+                                icons::paint(ui.painter(), it.icon, ir, if on { Color32::WHITE } else { it.color });
+                            }
                             let tx = ir.max.x + sp::S1;
                             if naming_this {
                                 let tr = Rect::from_min_max(pos2(tx, r.min.y + 2.0), pos2(r.max.x - sp::S1, r.max.y - 2.0));
@@ -327,7 +350,10 @@ impl App {
                             } else {
                                 widgets::text_left(ui.painter(), pos2(tx, r.center().y), name, ty.body(), if on { Color32::WHITE } else { pal.text }, r.max.x - tx - sp::S1);
                             }
-                            if resp.double_clicked() {
+                            if image && !it.dir && resp.clicked() {
+                                fp.sel = Some(path.clone());
+                                confirm = resp.double_clicked();
+                            } else if resp.double_clicked() || (image && it.dir && resp.clicked()) {
                                 go = Some(path.clone());
                             } else if resp.clicked() {
                                 fp.sel = Some(path.clone());
@@ -341,7 +367,9 @@ impl App {
 
                 // Destination + buttons
                 let dest = if fp.files { (!fp.picked.is_empty()).then(PathBuf::new) } else { fp.dest() };
-                let dest_text = if fp.files {
+                let dest_text = if image {
+                    dest.as_deref().map(util::display_name).unwrap_or_else(|| "ICO, PNG, SVG, JPG, JPEG, BMP ou GIF".into())
+                } else if fp.files {
                     let n = fp.picked.len();
                     match n {
                         0 => "Marque os arquivos ou pastas que quer compartilhar".to_string(),
@@ -373,7 +401,7 @@ impl App {
                         if !fp.picked.is_empty() && widgets::button(ui, &pal, ty, "Desmarcar tudo", false, false).clicked() {
                             fp.picked.clear();
                         }
-                    } else {
+                    } else if !image {
                         let can_make = !fp.cur.as_os_str().is_empty() && fp.naming.is_none();
                         if ui.add_enabled_ui(can_make, |ui| widgets::button(ui, &pal, ty, "Nova pasta", false, false)).inner.clicked() {
                             make_folder = true;
@@ -389,7 +417,7 @@ impl App {
                         }
                     });
                 });
-                if fp.naming.is_none() && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                if go.is_none() && fp.naming.is_none() && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
                     if dest.is_some() {
                         confirm = true;
                     }
@@ -445,6 +473,15 @@ impl App {
                         self.settings.lan_dest = Some(dest);
                         self.lan_open = true;
                     }
+                    PickFor::PinImage(ref path) => match crate::custom_icon::load(&dest) {
+                        Ok(data) => {
+                            self.settings.pin_icons.insert(path.display().to_string(), data);
+                        }
+                        Err(msg) => {
+                            self.toast(msg, true);
+                            self.folder_pick = Some(fp);
+                        }
+                    },
                     PickFor::LanShare => {}
                 }
             }
@@ -452,8 +489,24 @@ impl App {
         }
         if !close {
             self.folder_pick = Some(fp);
+        } else if let PickFor::PinImage(path) = fp.for_ {
+            self.icon_pick = Some(path);
         } else if fp.for_.reopens_lan() {
             self.lan_open = true;
         }
     }
+}
+
+#[test]
+fn pin_image_requires_a_supported_file_and_resets_on_navigation() {
+    let mut fp = FolderPick::new("Escolher imagem", "Usar imagem", "pics".into(), PickFor::PinImage("pin".into()));
+    assert!(fp.dest().is_none());
+    fp.sel = Some("pics/test.txt".into());
+    assert!(fp.dest().is_none());
+    for ext in ["ICO", "png", "Svg", "jpg", "JPEG", "bmp", "gif"] {
+        fp.sel = Some(format!("pics/test.{ext}").into());
+        assert_eq!(fp.dest(), fp.sel);
+    }
+    fp.go("other".into());
+    assert!(fp.dest().is_none());
 }

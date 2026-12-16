@@ -1,9 +1,9 @@
 ; NeXFiles installer (Inno Setup 6).
-; Build:  iscc /DAppVersion=0.5.2 installer\nexfiles.iss
+; Build:  iscc /DAppVersion=0.5.3 installer\nexfiles.iss
 ; Output: dist\NeXFiles-Setup-<versão>.exe
 
 #ifndef AppVersion
-  #define AppVersion "0.5.2"
+  #define AppVersion "0.5.3"
 #endif
 
 [Setup]

@@ -25,6 +25,7 @@ pub struct TextData {
     pub text: String,
     pub lines: usize,
     pub truncated: bool,
+    source: Option<crate::editor::Source>,
 }
 
 pub enum TextState {
@@ -36,6 +37,7 @@ pub enum TextState {
 
 pub struct Preview {
     pub ctx: egui::Context,
+    pub editor: Option<crate::editor::Editor>,
     text_path: Option<PathBuf>,
     text: Option<TextState>,
     rx: Option<Receiver<(PathBuf, TextState)>>,
@@ -165,6 +167,7 @@ impl Preview {
     pub fn new(ctx: egui::Context) -> Self {
         Self {
             ctx,
+            editor: None,
             text_path: None,
             text: None,
             rx: None,
@@ -286,7 +289,8 @@ fn load_text(path: &Path) -> TextState {
         (text, false)
     };
     let lines = text.lines().count().max(1);
-    TextState::Ready(Arc::new(TextData { text, lines, truncated: truncated_bytes || truncated_lines }))
+    let source = if truncated_bytes { None } else { crate::editor::Source::decode(buf) };
+    TextState::Ready(Arc::new(TextData { text, lines, truncated: truncated_bytes || truncated_lines, source }))
 }
 
 fn is_textual(e: &Entry) -> bool {
@@ -294,6 +298,10 @@ fn is_textual(e: &Entry) -> bool {
 }
 
 impl App {
+    pub fn editing_preview(&self) -> bool {
+        !self.drawing_inactive && self.preview.editor.is_some()
+    }
+
     pub fn preview_pane(&mut self, ui: &mut Ui, rect: Rect, target: Option<Entry>) {
         let (pal, ty) = (self.pal.clone(), self.ty);
         // Only the focused pane plays media (one preview state is shared).
@@ -301,6 +309,10 @@ impl App {
         if live {
             self.preview.touched = true;
             self.preview.retain(target.as_ref().map(|e| e.path.as_path()));
+        }
+        if self.editing_preview() {
+            self.show_editor(ui, rect.shrink(sp::S2));
+            return;
         }
         let Some(e) = target else {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Nada selecionado", ty.body(), pal.text_3);
@@ -311,7 +323,7 @@ impl App {
         let w = inner.width();
         let mut y = inner.min.y;
 
-        let code = self.settings.preview_code && !e.is_dir && is_textual(&e) && e.size > 0;
+        let code = self.settings.preview_code && !e.is_dir && is_textual(&e);
         let archive = live && !e.is_dir && e.kind == Kind::Archive && crate::archive::is_archive(&e.path);
         let pdf = live && !e.is_dir && e.kind == Kind::Pdf;
         let playable = live && !e.is_dir && crate::media::is_playable(&e.ext) && matches!(e.kind, Kind::Video | Kind::Audio);
@@ -333,7 +345,23 @@ impl App {
             self.preview.request_text(&e.path);
             let h = (inner.height() * 0.58).clamp(160.0, 640.0);
             let box_rect = Rect::from_min_size(pos2(inner.min.x, y), vec2(w, h));
-            self.code_box(ui, box_rect, &e);
+            let mut content = box_rect;
+            if live && !self.recycle_items.contains_key(&e.path)
+                && let Some(TextState::Ready(data)) = &self.preview.text
+            {
+                let bar = Rect::from_min_size(box_rect.min, vec2(w, sp::S4));
+                let mut tools = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                if let Some(source) = &data.source {
+                    if widgets::pill_button(&mut tools, &pal, ty, "Editar").clicked() {
+                        self.preview.editor = Some(crate::editor::Editor::new(e.path.clone(), code_language(&e.ext), source.clone()));
+                    }
+                } else {
+                    let reason = if data.truncated { "Somente leitura · limite de 192 KiB" } else { "Somente leitura · formato incompatível" };
+                    tools.label(egui::RichText::new(reason).font(ty.caption()).color(pal.text_3));
+                }
+                content.min.y += sp::S5;
+            }
+            self.code_box(ui, content, &e);
             y = box_rect.max.y + sp::S2;
         } else if archive {
             if self.preview.arc.is_none() {
@@ -974,9 +1002,7 @@ impl App {
 
     fn code_box(&mut self, ui: &mut Ui, rect: Rect, e: &Entry) {
         let (pal, ty) = (self.pal.clone(), self.ty);
-        let bg = if pal.dark { Color32::from_black_alpha(70) } else { Color32::from_black_alpha(10) };
-        ui.painter().rect_filled(rect, cr(sp::R_MD), bg);
-        ui.painter().rect_stroke(rect, cr(sp::R_MD), egui::Stroke::new(1.0, pal.separator), egui::StrokeKind::Inside);
+        code_frame(ui, rect, &pal);
         let data = match &self.preview.text {
             Some(TextState::Ready(t)) => t.clone(),
             Some(TextState::Loading) | None => {
@@ -995,8 +1021,7 @@ impl App {
         let font = ty.mono();
         let key = (e.path.clone(), font.size.to_bits(), pal.dark, ui.ctx().pixels_per_point().to_bits());
         if self.preview.galley_key.as_ref() != Some(&key) {
-            let lang = lang_of(&e.ext).unwrap_or(if e.ext == "md" || e.ext == "markdown" { "markdown" } else { "text" });
-            let lang = if matches!(e.ext.as_str(), "md" | "markdown") { "markdown" } else { lang };
+            let lang = code_language(&e.ext);
             let colors = highlight::Colors::new(pal.dark);
             let job = highlight::highlight(&data.text, lang, font.clone(), &colors);
             let code = ui.painter().layout_job(job);
@@ -1022,6 +1047,16 @@ impl App {
             ui.painter().text(tag.center(), Align2::CENTER_CENTER, "Prévia parcial", ty.caption(), pal.text_2);
         }
     }
+}
+
+fn code_language(ext: &str) -> &'static str {
+    if matches!(ext, "md" | "markdown") { "markdown" } else { lang_of(ext).unwrap_or("text") }
+}
+
+pub(crate) fn code_frame(ui: &Ui, rect: Rect, pal: &crate::theme::Palette) {
+    let bg = if pal.dark { Color32::from_black_alpha(70) } else { Color32::from_black_alpha(10) };
+    ui.painter().rect_filled(rect, cr(sp::R_MD), bg);
+    ui.painter().rect_stroke(rect, cr(sp::R_MD), egui::Stroke::new(1.0, pal.separator), egui::StrokeKind::Inside);
 }
 
 fn pill_w(ui: &Ui, ty: crate::theme::Type, pal: &crate::theme::Palette, label: &str) -> f32 {

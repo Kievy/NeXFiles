@@ -245,7 +245,7 @@ thread_local! {
 
 /// Decode with WIC, scaled to fit `px`, keeping straight alpha. For
 /// multi-frame containers (ICO) the largest frame is used.
-fn wic_image(path: &Path, px: u32) -> Option<ColorImage> {
+pub(crate) fn wic_image(path: &Path, px: u32) -> Option<ColorImage> {
     WIC.with(|f| {
         let f = f.as_ref()?;
         unsafe {
@@ -263,7 +263,7 @@ fn wic_image(path: &Path, px: u32) -> Option<ColorImage> {
                 if fr.GetSize(&mut fw, &mut fh).is_err() {
                     continue;
                 }
-                if best.as_ref().is_none_or(|b| fw * fh > b.1 * b.2) {
+                if best.as_ref().is_none_or(|b| fw as u64 * fh as u64 > b.1 as u64 * b.2 as u64) {
                     best = Some((fr, fw, fh));
                 }
             }

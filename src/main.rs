@@ -21,6 +21,8 @@ mod tabs;
 mod update;
 mod overview;
 mod preview;
+mod editor;
+mod custom_icon;
 mod picker;
 mod props;
 mod recycle;

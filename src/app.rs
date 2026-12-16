@@ -2154,7 +2154,11 @@ impl App {
             ui.spacing_mut().item_spacing.x = sp::HALF;
             let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
             if widgets::window_button(ui, &pal, WinButton::Close).clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                if let Some(editor) = &mut self.preview.editor {
+                    editor.request_cancel();
+                } else {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             let mk = if max { WinButton::Restore } else { WinButton::Maximize };
             if widgets::window_button(ui, &pal, mk).clicked() {
@@ -2185,7 +2189,11 @@ impl App {
             if widgets::icon_button(ui, &pal, Icon::SidebarRight, "Painel de visualização (Espaço)", self.settings.show_preview)
                 .clicked()
             {
-                self.settings.show_preview = !self.settings.show_preview;
+                if let Some(editor) = &mut self.preview.editor {
+                    editor.request_cancel();
+                } else {
+                    self.settings.show_preview = !self.settings.show_preview;
+                }
             }
             ui.add_space(sp::HALF);
             let modes = [(Icon::Grid5, "Colunas (Ctrl+1)"), (Icon::List3, "Lista (Ctrl+2)"), (Icon::Grid, "Grade (Ctrl+3)")];
@@ -2400,8 +2408,7 @@ impl App {
         }
         if self.folder_pick.is_some() {
             self.folder_picker(ctx);
-        }
-        if self.icon_pick.is_some() {
+        } else if self.icon_pick.is_some() {
             self.icon_picker(ctx);
         }
         if self.drive_rename.is_some() {
@@ -2901,7 +2908,9 @@ impl eframe::App for App {
         self.resize_edges(ui, full);
         self.overlays(&ctx);
         self.finish_drag(&ctx);
-        self.handle_keys(&ctx);
+        if self.preview.editor.is_none() {
+            self.handle_keys(&ctx);
+        }
         self.apply_actions(&ctx);
         self.persist(&ctx);
     }

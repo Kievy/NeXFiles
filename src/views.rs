@@ -77,6 +77,16 @@ impl App {
         ui.set_clip_rect(body);
 
         match self.p.loc.clone() {
+            Location::Overview if self.editing_preview() => {
+                let mut page = body;
+                page.max.x -= self.preview_w(body.width()).min(body.width());
+                if page.width() > 0.0 {
+                    let mut overview = crate::app::child(&mut ui, page);
+                    overview.set_clip_rect(page);
+                    self.overview_page(&mut overview, page);
+                }
+                self.preview_pane(&mut ui, Rect::from_min_max(page.right_top(), body.max), None);
+            }
             Location::Overview => self.overview_page(&mut ui, body),
             Location::Recents => {
                 let key = self.order_key(true);
@@ -148,7 +158,7 @@ impl App {
         error: Option<String>,
         empty: &str,
     ) {
-        let show_preview = self.settings.show_preview && body.width() > 640.0;
+        let show_preview = self.editing_preview() || (self.settings.show_preview && body.width() > 640.0);
         let pw = self.preview_w(body.width());
         let main = if show_preview { Rect::from_min_max(body.min, pos2(body.max.x - pw, body.max.y)) } else { body };
         let ictx = ItemCtx { entries: &entries, order: &order, dir: dir.as_deref(), columns: false };
@@ -812,7 +822,8 @@ impl App {
         for p in &chain {
             self.visible_dirs.push(p.clone());
         }
-        let preview_w = if preview_entry.is_some() { self.preview_w(body.width()) } else { 0.0 };
+        let show_preview = preview_entry.is_some() || self.editing_preview();
+        let preview_w = if show_preview { self.preview_w(body.width()) } else { 0.0 };
         let content_w = chain.len() as f32 * col_w;
         // When the columns overflow, scroll so the newest column (and the
         // preview) is visible, snapping to a column boundary so the leftmost
@@ -857,7 +868,7 @@ impl App {
             // Column-width handles on the separators. When the preview sits at
             // its own width (columns overflow), the last separator resizes the
             // preview instead; otherwise the preview just absorbs the slack.
-            let preview_sized = preview_entry.is_some() && total_w - content_w <= preview_w + 1.0;
+            let preview_sized = show_preview && total_w - content_w <= preview_w + 1.0;
             let n_cols = chain.len();
             for ci in 0..n_cols {
                 if preview_sized && ci + 1 == n_cols {
@@ -878,11 +889,11 @@ impl App {
                     self.settings.column_width = util::snap8(self.settings.column_width);
                 }
             }
-            if let Some(e) = preview_entry {
+            if show_preview {
                 let pr = Rect::from_min_size(origin + vec2(content_w, 0.0), vec2((total_w - content_w).max(preview_w), h));
                 let mut pui = crate::app::child(ui, pr);
                 pui.set_clip_rect(pr.intersect(ui.clip_rect()));
-                self.preview_pane(&mut pui, pr, Some(e));
+                self.preview_pane(&mut pui, pr, preview_entry);
                 if preview_sized {
                     self.preview_splitter(ui, pr.min.x, egui::Rangef::new(origin.y, origin.y + h), preview_w, Self::preview_max(body.width()));
                 }

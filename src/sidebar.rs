@@ -329,7 +329,9 @@ impl App {
         let salt = format!("{:?}", p.loc);
         let (rect, resp, _) = self.row_base_ex(ui, sp::SIDEBAR_ROW_H, active, path.as_ref(), &salt, draggable);
         let ir = Rect::from_min_size(pos2(rect.min.x + sp::S1, rect.center().y - 8.0), vec2(sp::ICON, sp::ICON));
-        icons::paint(ui.painter(), p.icon, ir, if active { pal.text } else { pal.text_2 });
+        if !p.removable || !path.as_ref().is_some_and(|d| self.paint_custom(ui, d, ir)) {
+            icons::paint(ui.painter(), p.icon, ir, if active { pal.text } else { pal.text_2 });
+        }
         widgets::text_left(ui.painter(), pos2(ir.max.x + sp::S1, rect.center().y), &p.label, ty.body(), pal.text, rect.max.x - ir.max.x - sp::S2);
         if resp.clicked() {
             self.actions.push(Action::Navigate(p.loc.clone()));
@@ -459,6 +461,8 @@ impl App {
         let Some(path) = self.icon_pick.clone() else { return };
         let (pal, ty) = (self.pal.clone(), self.ty);
         let current = self.pin_icon(&path);
+        let key = path.display().to_string();
+        let custom = self.settings.pin_icons.get(&key).is_some_and(|s| s.starts_with("rgba:"));
         let mut chosen: Option<Option<Icon>> = None;
         let mut close = false;
         let filter_id = Id::unique("icon-filter");
@@ -477,7 +481,9 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(sp::S1, sp::S1);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(sp::S4, sp::S4), Sense::hover());
-                    icons::paint(ui.painter(), current, r, pal.accent);
+                    if !self.paint_custom(ui, &path, r) {
+                        icons::paint(ui.painter(), current, r, pal.accent);
+                    }
                     ui.label(egui::RichText::new(format!("Ícone de “{}”", util::display_name(&path))).font(ty.title()).color(pal.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if widgets::icon_button(ui, &pal, Icon::X, "Fechar (Esc)", false).clicked() {
@@ -497,7 +503,7 @@ impl App {
                         ui.horizontal(|ui| {
                             for ic in row {
                                 let (r, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
-                                let on = *ic == current;
+                                let on = *ic == current && !custom;
                                 let fill = if on { pal.accent_soft } else if resp.hovered() { pal.hover } else { egui::Color32::TRANSPARENT };
                                 ui.painter().rect_filled(r.shrink(2.0), cr(sp::R_MD), fill);
                                 if on {
@@ -516,6 +522,11 @@ impl App {
                 });
                 ui.add_space(sp::S1);
                 ui.horizontal(|ui| {
+                    if widgets::button(ui, &pal, ty, "Escolher imagem", true, false).clicked() {
+                        let start = self.places.pictures.clone().unwrap_or_else(|| self.places.home.clone());
+                        self.pick_folder_for("Escolher imagem", "Usar imagem", start, crate::picker::PickFor::PinImage(path.clone()));
+                        close = true;
+                    }
                     if widgets::button(ui, &pal, ty, "Restaurar padrão", false, false).clicked() {
                         chosen = Some(None);
                     }

@@ -42,7 +42,7 @@ static CACHE: LazyLock<Mutex<HashMap<(Ico, u32), TextureHandle>>> =
 
 pub const APP_ICON_SVG: &[u8] = include_bytes!("../assets/app-icon.svg");
 
-fn render(svg: &[u8], px: u32) -> Option<tiny_skia::Pixmap> {
+pub(crate) fn render(svg: &[u8], px: u32) -> Option<tiny_skia::Pixmap> {
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
     let mut pm = tiny_skia::Pixmap::new(px, px)?;
     let s = px as f32 / tree.size().width().max(tree.size().height());

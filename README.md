@@ -33,7 +33,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | | |
 | --- | --- |
 | 🗂️ **Três visualizações** | Colunas (estilo Miller), lista com cabeçalho ordenável e grade com miniaturas. `Ctrl+1` `Ctrl+2` `Ctrl+3` |
-| 👁️ **Pré-visualização** | Imagens, GIFs animados, vídeo e áudio com play/pausa, barra de tempo, volume e mudo, páginas de PDF, conteúdo de `.zip`/`.rar`/`.7z`, código com realce de sintaxe, além dos metadados do arquivo. |
+| 👁️ **Pré-visualização** | Imagens, GIFs animados, vídeo e áudio com play/pausa, barra de tempo, volume e mudo, páginas de PDF, conteúdo de `.zip`/`.rar`/`.7z`, código com realce de sintaxe e metadados do arquivo. Use **Editar** para alterar textos e código no próprio painel, com linhas numeradas e `Ctrl+S` para salvar (até 192 KiB, UTF-8 ou UTF-16 LE com BOM). |
 | 🗃️ **Abas** | `Ctrl+T` abre, `Ctrl+W` fecha, `Ctrl+Shift+T` reabre; arraste para reordenar. As abas voltam ao reabrir o app. |
 | 🪟 **Painel duplo** | `Ctrl+D` mostra duas pastas lado a lado; arraste entre elas ou use `Shift+F5` (copiar) e `Shift+F6` (mover). |
 | 🔎 **Busca indexada** | Índice próprio dos nomes de arquivo, criado em segundo plano. Resultados instantâneos em todo o disco. |
@@ -43,7 +43,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | 📌 **Fixados** | Fixe pastas na barra lateral pelo menu ou arrastando-as; arraste para reordenar. |
 | 🕘 **Recentes** | Arquivos e pastas usados recentemente, com opção de remover um item ou limpar tudo. |
 | 📊 **Visão geral** | Uso do disco por categoria e sugestões do que dá para liberar (Lixeira, temporários). |
-| 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), escala da interface, granulado, dither e degradê ajustáveis, ícone das pastas fixadas, fontes e densidade. |
+| 🎨 **Personalização** | Tema escuro/claro/sistema, fundo Mica, Mica Alt ou desfoque, cor de destaque (as pastas acompanham), escala da interface, granulado, dither e degradê ajustáveis, fontes e densidade. Nas pastas fixadas, use **Alterar ícone → Escolher imagem** para importar uma imagem pelo seletor interno. |
 | 🔄 **Atualização automática** | Verifica as releases deste repositório, baixa em segundo plano (conferindo o SHA-256) e instala ao reiniciar ou ao fechar o app. Funciona na versão instalada e na portátil; pode ser desligada em *Configurações → Sobre*. |
 | 🪶 **Leve** | O índice de busca só é carregado quando você busca e sai da memória quando fica parado; ao minimizar, o app devolve a memória ao Windows. |
 | 🗜️ **Arquivos compactados** | Duplo clique extrai `.zip`, `.7z`, `.rar`, `.tar.*` e `.cab` ali mesmo; também há **Extrair para…** (com seletor de pasta próprio) e **Compactar em .zip**. No painel de pré-visualização dá para navegar pelas pastas do arquivo, abrir um item ou extrair só os selecionados. |
