@@ -17,6 +17,7 @@ const ATTR_DIRECTORY: u32 = 0x10;
 pub enum Kind {
     Folder,
     Image,
+    Model,
     Video,
     Audio,
     Code,
@@ -38,6 +39,7 @@ impl Kind {
         match self {
             Kind::Folder => "Pasta",
             Kind::Image => "Imagem",
+            Kind::Model => "Modelo 3D",
             Kind::Video => "Vídeo",
             Kind::Audio => "Áudio",
             Kind::Code => "Código",
@@ -61,14 +63,15 @@ impl Kind {
     }
 
     pub fn has_thumbnail(self) -> bool {
-        matches!(self, Kind::Image | Kind::Video | Kind::Pdf)
+        matches!(self, Kind::Image | Kind::Model | Kind::Video | Kind::Pdf)
     }
 }
 
 pub fn kind_of(ext: &str) -> Kind {
     match ext {
         "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tif" | "tiff" | "ico" | "heic" | "heif" | "avif"
-        | "svg" | "psd" | "raw" | "cr2" | "nef" | "dng" | "jfif" => Kind::Image,
+        | "svg" | "ai" | "eps" | "psd" | "raw" | "cr2" | "nef" | "dng" | "jfif" => Kind::Image,
+        "obj" | "stl" => Kind::Model,
         "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "m4v" | "flv" | "mpg" | "mpeg" | "3gp" => Kind::Video,
         "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aiff" | "mid" | "midi" => Kind::Audio,
         "pdf" => Kind::Pdf,
@@ -252,6 +255,7 @@ impl Entry {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let lower = name.to_lowercase();
         let attrs = md.file_attributes();
         let is_dir = attrs & ATTR_DIRECTORY != 0;
         let ext = if is_dir {
@@ -260,7 +264,7 @@ impl Entry {
             match path.extension() {
                 Some(e) => e.to_string_lossy().to_lowercase(),
                 // Extension-less well-known files.
-                None => match name.to_lowercase().as_str() {
+                None => match lower.as_str() {
                     "dockerfile" => "dockerfile".into(),
                     "makefile" => "cmake".into(),
                     _ => String::new(),
@@ -269,7 +273,7 @@ impl Entry {
         };
         let kind = if is_dir { Kind::Folder } else { kind_of(&ext) };
         Entry {
-            lower: name.to_lowercase(),
+            lower,
             name,
             path,
             is_dir,
@@ -312,7 +316,7 @@ impl Entry {
         let soft = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
         match self.kind {
             Kind::Folder => (Icon::FolderFilled.into(), pal.folder),
-            Kind::Image => (Icon::Gallery.into(), soft([0xB0, 0x8C, 0xF0])),
+            Kind::Image | Kind::Model => (Icon::Gallery.into(), soft([0xB0, 0x8C, 0xF0])),
             Kind::Video => (Icon::Video.into(), soft([0xF0, 0x7A, 0xA8])),
             Kind::Audio => (Icon::MusicNote.into(), soft([0xF0, 0xA0, 0x50])),
             Kind::Pdf => (Icon::FilePdf.into(), soft([0xF0, 0x6A, 0x6A])),
@@ -368,38 +372,30 @@ pub fn compare(a: &Entry, b: &Entry, key: SortKey, desc: bool, folders_first: bo
 
 /// "file2" < "file10".
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut ai, mut bi) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (ai.peek().copied(), bi.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut na = String::new();
-                while let Some(c) = ai.peek().copied().filter(char::is_ascii_digit) {
-                    na.push(c);
-                    ai.next();
-                }
-                let mut nb = String::new();
-                while let Some(c) = bi.peek().copied().filter(char::is_ascii_digit) {
-                    nb.push(c);
-                    bi.next();
-                }
-                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
-                let o = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
-                if o != Ordering::Equal {
-                    return o;
-                }
-            }
-            (Some(x), Some(y)) => {
-                if x != y {
-                    return x.cmp(&y);
-                }
-                ai.next();
-                bi.next();
-            }
+    // UTF-8 byte order matches scalar order. Borrow digit runs instead of
+    // allocating strings or parsing integers that could overflow.
+    fn digits(s: &[u8]) -> (&[u8], &[u8]) {
+        let mut end = 1;
+        while end < s.len() && s[end].is_ascii_digit() { end += 1; }
+        let mut start = 0;
+        while start < end && s[start] == b'0' { start += 1; }
+        (&s[start..end], &s[end..])
+    }
+    let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
+    while let (Some(&x), Some(&y)) = (a.first(), b.first()) {
+        if x.is_ascii_digit() && y.is_ascii_digit() {
+            let (na, ra) = digits(a);
+            let (nb, rb) = digits(b);
+            let order = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
+            if order != Ordering::Equal { return order; }
+            (a, b) = (ra, rb);
+        } else if x != y {
+            return x.cmp(&y);
+        } else {
+            (a, b) = (&a[1..], &b[1..]);
         }
     }
+    a.len().cmp(&b.len())
 }
 
 // ---------------------------------------------------------------------------
@@ -505,5 +501,18 @@ impl DirState {
             self.order_key = Some(key.clone());
         }
         self.order.clone()
+    }
+}
+
+#[test]
+fn natural_order_handles_numbers_and_unicode() {
+    use Ordering::*;
+    for (a,b,order) in [
+        ("foto2", "foto10", Less), ("á000", "á0", Equal), ("a02b5", "a2b04", Greater),
+        ("file999999999999999999999", "file1000000000000000000000", Less),
+        ("ação", "ação1", Less), ("🌅1", "🌆1", Less), ("", "", Equal),
+    ] {
+        assert_eq!(natural_cmp(a,b),order);
+        assert_eq!(natural_cmp(b,a),order.reverse());
     }
 }

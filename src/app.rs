@@ -42,29 +42,68 @@ impl Location {
 
 #[derive(Default, Clone)]
 pub struct Selection {
-    pub set: HashSet<PathBuf>,
+    set: HashSet<PathBuf>,
+    // A weak reference identifies the listing without keeping its entries alive.
+    stats: Option<(std::sync::Weak<Vec<Entry>>, Option<usize>, u64)>,
     pub anchor: Option<PathBuf>,
     pub cursor: Option<PathBuf>,
 }
 
 impl Selection {
     pub fn clear(&mut self) {
-        self.set.clear();
+        self.stats = None;
+        if self.set.capacity() > 4096 {
+            self.set = HashSet::new();
+        } else {
+            self.set.clear();
+        }
         self.anchor = None;
         self.cursor = None;
     }
     pub fn only(&mut self, p: &Path) {
-        self.set.clear();
+        self.clear();
         self.set.insert(p.to_path_buf());
         self.anchor = Some(p.to_path_buf());
         self.cursor = Some(p.to_path_buf());
     }
     pub fn toggle(&mut self, p: &Path) {
+        self.stats = None;
         if !self.set.remove(p) {
             self.set.insert(p.to_path_buf());
         }
         self.anchor = Some(p.to_path_buf());
         self.cursor = Some(p.to_path_buf());
+    }
+    pub fn paths(&self) -> &HashSet<PathBuf> {
+        &self.set
+    }
+    pub fn replace(&mut self, paths: HashSet<PathBuf>) {
+        self.stats = None;
+        self.set = paths;
+    }
+    fn summary(&mut self, entries: &Arc<Vec<Entry>>) -> (Option<usize>, u64) {
+        if let Some((source, index, size)) = &self.stats {
+            if source.as_ptr() == Arc::as_ptr(entries) {
+                return (*index, *size);
+            }
+        }
+        let (index, size) = if let Some(path) = self.single() {
+            let index = entries.iter().position(|e| &e.path == path);
+            (index, index.map_or(0, |i| entries[i].size))
+        } else if self.set.is_empty() {
+            (None, 0)
+        } else {
+            (None, entries.iter().filter(|e| self.contains(&e.path)).map(|e| e.size).sum())
+        };
+        self.stats = Some((Arc::downgrade(entries), index, size));
+        (index, size)
+    }
+    pub fn selected_entry<'a>(&mut self, entries: &'a Arc<Vec<Entry>>) -> Option<&'a Entry> {
+        if self.set.len() != 1 { return None; }
+        self.summary(entries).0.map(|i| &entries[i])
+    }
+    pub fn selected_bytes(&mut self, entries: &Arc<Vec<Entry>>) -> u64 {
+        self.summary(entries).1
     }
     pub fn contains(&self, p: &Path) -> bool {
         self.set.contains(p)
@@ -72,6 +111,31 @@ impl Selection {
     pub fn single(&self) -> Option<&PathBuf> {
         if self.set.len() == 1 { self.set.iter().next() } else { None }
     }
+}
+
+#[test]
+fn selection_summary_tracks_changes_without_keeping_listings_alive() {
+    let mut a = Entry::from_path(Path::new("Cargo.toml")).unwrap();
+    let mut b = Entry::from_path(Path::new("README.md")).unwrap();
+    a.size = 10;
+    b.size = 20;
+    let entries = Arc::new(vec![a.clone(), b.clone()]);
+    let mut sel = Selection::default();
+    sel.only(&b.path);
+    assert_eq!(sel.selected_bytes(&entries), 20);
+    assert_eq!(sel.selected_entry(&entries).unwrap().path, b.path);
+    sel.toggle(&a.path);
+    assert_eq!(sel.selected_bytes(&entries), 30);
+    sel.replace([a.path.clone()].into_iter().collect());
+    assert_eq!(sel.selected_bytes(&entries), 10);
+    let old = Arc::downgrade(&entries);
+    drop(entries);
+    assert!(old.upgrade().is_none());
+    a.size = 42;
+    let refreshed = Arc::new(vec![b, a]);
+    assert_eq!(sel.selected_bytes(&refreshed), 42);
+    sel.clear();
+    assert_eq!(sel.selected_bytes(&refreshed), 0);
 }
 
 pub struct Rename {
@@ -152,6 +216,7 @@ pub enum Action {
     Focus { dir: PathBuf, item: Option<PathBuf> },
     OpenEntry(PathBuf, bool),
     OpenWith(PathBuf),
+    Convert(crate::convert::Conversion),
     Properties(PathBuf),
     ShowInExplorer(PathBuf),
     Terminal(PathBuf),
@@ -882,7 +947,7 @@ impl App {
             let b = order.iter().position(|p| p == path);
             if let (Some(a), Some(b)) = (a, b) {
                 let (lo, hi) = (a.min(b), a.max(b));
-                self.p.sel.set = order[lo..=hi].iter().cloned().collect();
+                self.p.sel.replace(order[lo..=hi].iter().cloned().collect());
                 self.p.sel.cursor = Some(path.to_path_buf());
             } else {
                 self.p.sel.only(path);
@@ -1123,8 +1188,13 @@ impl App {
             d.set(&l.path, l.result);
             // Drop selection of items that vanished.
             if Some(&l.path) == cur.as_ref() {
-                let names: HashSet<&PathBuf> = d.entries.iter().map(|e| &e.path).collect();
-                self.p.sel.set.retain(|p| names.contains(p));
+                self.p.sel.stats = None;
+                if self.p.sel.set.len() <= 4 {
+                    self.p.sel.set.retain(|p| d.entries.iter().any(|e| &e.path == p));
+                } else {
+                    let names: HashSet<_> = d.entries.iter().map(|e| &e.path).collect();
+                    self.p.sel.set.retain(|p| names.contains(p));
+                }
             }
         }
         while let Ok(done) = self.ops_rx.try_recv() {
@@ -1151,9 +1221,9 @@ impl App {
                 let mut d = DirState::loading();
                 d.set(Path::new(""), Ok(Self::recycle_entries(&items)));
                 self.recycle_items = items.into_iter().map(|i| (i.data.clone(), i)).collect();
-                let keep: HashSet<PathBuf> = self.recycle_items.keys().cloned().collect();
                 if self.p.loc == Location::RecycleBin {
-                    self.p.sel.set.retain(|p| keep.contains(p));
+                    self.p.sel.stats = None;
+                    self.p.sel.set.retain(|p| self.recycle_items.contains_key(p));
                 }
                 self.recycle_list = Some(d);
                 self.recycle_rx = None;
@@ -1321,6 +1391,15 @@ impl App {
                 Action::OpenEntry(p, _) if self.p.loc == Location::RecycleBin => self.open_properties(vec![p], ctx),
                 Action::StartRename(_) | Action::Cut | Action::Paste(_) | Action::Compress if self.p.loc == Location::RecycleBin => {}
                 Action::OpenEntry(p, d) => self.open_entry(p, d),
+                Action::Convert(conversion) => {
+                    let parent = conversion.path.parent().unwrap_or(Path::new("")).to_owned();
+                    let label = format!("Convertendo para {} · {}", conversion.target.to_uppercase(), crate::util::display_name(&conversion.path));
+                    self.spawn_job(crate::jobs::Job::with_icon(label, Icon::PartConvert), vec![parent], move |job| {
+                        std::panic::catch_unwind(|| conversion.run(job))
+                            .unwrap_or_else(|_| Err("Não foi possível converter este arquivo.".into()))
+                            .map(|p| vec![p])
+                    });
+                }
                 Action::OpenWith(p) => {
                     if let Err(e) = shell::open_with(self.hwnd, &p) {
                         self.toast(e, true);
@@ -1912,7 +1991,7 @@ impl App {
 
     fn select_all(&mut self) {
         let order = self.active_order();
-        self.p.sel.set = order.into_iter().map(|(p, _)| p).collect();
+        self.p.sel.replace(order.into_iter().map(|(p, _)| p).collect());
     }
 
     fn arrow(&mut self, key: Key, shift: bool) {

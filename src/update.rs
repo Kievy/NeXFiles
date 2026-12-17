@@ -96,7 +96,7 @@ fn last_error(what: &str) -> String {
 
 /// GET `url` (https only), streaming the body to `sink`. `on_len` receives the
 /// Content-Length when known. Redirects (GitHub's CDN) are followed.
-fn http_get(url: &str, accept: Option<&str>, cancel: &AtomicBool, mut on_len: impl FnMut(u64), mut sink: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn http_get(url: &str, accept: Option<&str>, cancel: &AtomicBool, mut on_len: impl FnMut(u64), mut sink: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
     let rest = url.strip_prefix("https://").ok_or("URL inválida")?;
     let (host, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),

@@ -8,7 +8,7 @@ use crate::shell::{com_init, wide};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 use windows::Win32::Foundation::SIZE;
@@ -73,6 +73,7 @@ pub struct Thumbs {
     rx: Receiver<(Key, Option<ColorImage>)>,
     cache: HashMap<Key, (State, u64)>,
     frame: u64,
+    check_budget: bool,
 }
 
 /// Size buckets keep the number of distinct textures low.
@@ -85,9 +86,9 @@ pub fn bucket(px: f32) -> u32 {
 impl Thumbs {
     pub fn new(ctx: egui::Context) -> Self {
         let queue = Arc::new(Queue { items: Mutex::new(VecDeque::new()), dropped: Mutex::new(Vec::new()), cv: Condvar::new() });
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(4);
         for i in 0..WORKERS {
-            let (q, tx, ctx): (Arc<Queue>, Sender<_>, egui::Context) = (queue.clone(), tx.clone(), ctx.clone());
+            let (q, tx, ctx): (Arc<Queue>, SyncSender<_>, egui::Context) = (queue.clone(), tx.clone(), ctx.clone());
             std::thread::Builder::new()
                 .name(format!("thumbs-{i}"))
                 .spawn(move || {
@@ -103,6 +104,10 @@ impl Thumbs {
                             }
                         };
                         let img = match key.kind {
+                            ThumbKind::Thumbnail if crate::artwork::handles(&key.path) => {
+                                crate::artwork::thumbnail(&key.path, key.px)
+                                    .or_else(|| shell_image(&key.path, key.px, key.kind))
+                            }
                             // The shell's thumbnail cache drops alpha at small
                             // sizes; decode alpha-capable formats directly.
                             ThumbKind::Thumbnail if wic_preferred(&key.path) => {
@@ -118,7 +123,7 @@ impl Thumbs {
                 })
                 .expect("spawn thumbnail worker");
         }
-        Self { queue, rx, cache: HashMap::new(), frame: 0 }
+        Self { queue, rx, cache: HashMap::new(), frame: 0, check_budget: false }
     }
 
     /// Upload finished images and evict old textures. Call once per frame.
@@ -145,6 +150,11 @@ impl Thumbs {
         if uploaded == 24 {
             ctx.request_repaint();
         }
+        // Only successful uploads can increase texture memory.
+        if uploaded == 0 && !self.check_budget && self.cache.len() <= 4000 {
+            return;
+        }
+        self.check_budget = false;
         let bytes: usize = self.cache.values().map(|(s, _)| s.bytes()).sum();
         if bytes > MAX_BYTES || self.cache.len() > 4000 {
             // Evict least recently used down to 3/4 of the budget.
@@ -164,6 +174,7 @@ impl Thumbs {
                 left -= b;
                 n -= 1;
             }
+            self.check_budget = left > MAX_BYTES;
         }
     }
 

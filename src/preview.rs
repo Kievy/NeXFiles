@@ -331,7 +331,7 @@ impl App {
         let audio = playable && e.kind == Kind::Audio;
         let gif = live && !e.is_dir && self.settings.preview_images && crate::media::is_gif(&e.ext);
         let thumb = !e.is_dir
-            && ((e.kind == Kind::Image && self.settings.preview_images)
+            && ((matches!(e.kind, Kind::Image | Kind::Model) && self.settings.preview_images)
                 || (e.kind == Kind::Video && self.settings.preview_videos)
                 || video
                 || e.kind == Kind::Pdf
@@ -438,6 +438,14 @@ impl App {
                 ui.put(Rect::from_center_size(box_rect.center(), vec2(20.0, 20.0)), egui::Spinner::new().color(pal.text_3));
                 drawn = true;
                 wide = true;
+            } else if thumb && crate::artwork::supported(&e.ext) {
+                let msg = match e.ext.as_str() {
+                    "ai" => "Salve o AI com compatibilidade PDF.",
+                    "psd" => "Prévia composta indisponível.",
+                    _ => "Prévia indisponível.",
+                };
+                ui.painter().text(box_rect.center(), Align2::CENTER_CENTER, msg, ty.small(), pal.text_3);
+                drawn = true;
             } else if e.kind.wants_shell_icon() {
                 if let Some((tex, _)) = self.thumbs.get(&e.path, bucket(96.0 * ppp), ThumbKind::Icon) {
                     ui.painter().image(tex, Rect::from_center_size(box_rect.center(), vec2(96.0, 96.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

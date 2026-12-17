@@ -176,7 +176,7 @@ impl App {
         if show_preview {
             let prect = Rect::from_min_max(pos2(main.max.x, body.min.y), body.max);
             widgets::hairline(ui.painter(), prect.left_top(), prect.left_bottom(), self.pal.separator);
-            let target = self.p.sel.single().and_then(|p| entries.iter().find(|e| &e.path == p).cloned());
+            let target = self.p.sel.selected_entry(&entries).cloned();
             let target = target.or_else(|| dir.as_ref().and_then(|d| Entry::from_path(d)));
             let mut pui = crate::app::child(ui, prect);
             pui.set_clip_rect(prect);
@@ -245,7 +245,7 @@ impl App {
             egui::UiBuilder::new().max_rect(bar.shrink2(vec2(sp::S2, 0.0))).layout(egui::Layout::right_to_left(Align::Center)),
         );
         bui.spacing_mut().item_spacing.x = sp::S1;
-        let sel = self.p.sel.set.iter().filter(|p| self.recycle_items.contains_key(*p)).count();
+        let sel = self.p.sel.paths().iter().filter(|p| self.recycle_items.contains_key(*p)).count();
         if n > 0 && widgets::button(&mut bui, &pal, ty, "Esvaziar Lixeira", false, true).clicked() {
             self.actions.push(Action::AskEmptyRecycleBin);
         }
@@ -310,7 +310,7 @@ impl App {
             }
         }
         let (pal, ty) = (self.pal.clone(), self.ty);
-        let sel_count = self.p.sel.set.len().max(1);
+        let sel_count = self.p.sel.paths().len().max(1);
         let mut acts = Vec::new();
         let favorite = self.settings.favorites.contains(&e.path);
         let other = self.other_pane_dir().is_some();
@@ -345,7 +345,7 @@ impl App {
         let mods = ui.input(|i| i.modifiers);
         if start && self.p.rename.is_none() {
             if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
-                let base = if mods.ctrl || mods.shift { self.p.sel.set.clone() } else { HashSet::new() };
+                let base = if mods.ctrl || mods.shift { self.p.sel.paths().clone() } else { HashSet::new() };
                 self.p.marquee = Some(Marquee { key, origin: o - content_min.to_vec2(), base });
             }
         }
@@ -368,7 +368,7 @@ impl App {
                 set.insert(p);
             }
         }
-        self.p.sel.set = set;
+        self.p.sel.replace(set);
         if last.is_some() {
             self.p.sel.anchor = first;
             self.p.sel.cursor = last;
@@ -807,11 +807,10 @@ impl App {
         }
         let n_dir_cols = chain.len();
         // Peek into a single selected folder; preview a single selected file.
-        let single = self.p.sel.single().cloned();
         let mut preview_entry = None;
-        if let Some(s) = &single {
+        if self.p.sel.paths().len() == 1 {
             let (entries, _, _, _) = self.listing(dir, true);
-            if let Some(e) = entries.iter().find(|e| &e.path == s) {
+            if let Some(e) = self.p.sel.selected_entry(&entries) {
                 if e.is_dir {
                     chain.push(e.path.clone());
                 } else if self.settings.show_preview {
@@ -1112,11 +1111,11 @@ impl App {
             Location::Overview => return String::new(),
         };
         let total = order.len();
-        let mut s = if self.p.sel.set.is_empty() {
+        let mut s = if self.p.sel.paths().is_empty() {
             util::format_count(total, "item", "itens")
         } else {
-            let bytes: u64 = entries.iter().filter(|e| self.p.sel.contains(&e.path)).map(|e| e.size).sum();
-            let n = self.p.sel.set.len();
+            let bytes: u64 = self.p.sel.selected_bytes(&entries);
+            let n = self.p.sel.paths().len();
             if bytes > 0 { format!("{n} de {total} selecionado(s), {}", util::format_size(bytes)) } else { format!("{n} de {total} selecionado(s)") }
         };
         if let Some(dir) = self.current_dir() {
@@ -1154,6 +1153,9 @@ pub fn item_menu(ui: &mut Ui, pal: &Palette, ty: Type, e: &Entry, sel_count: usi
         }
         if !e.is_dir && mi(ui, Icon::Layers, "Abrir com…", "") {
             acts.push(Action::OpenWith(e.path.clone()));
+        }
+        if !e.is_dir && let Some(conversion) = crate::convert::submenu(ui, pal, ty, &e.path, e.kind, &e.ext) {
+            acts.push(Action::Convert(conversion));
         }
         if e.is_dir && mi(ui, Icon::Plus, "Abrir em nova aba", "Clique do meio") {
             acts.push(Action::NewTab(Location::Dir(e.path.clone())));

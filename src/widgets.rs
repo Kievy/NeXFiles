@@ -190,6 +190,22 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// Context-menu row: 32 px tall, icon + label + optional shortcut.
 pub fn menu_item(ui: &mut Ui, pal: &Palette, ty: Type, icon: Option<Ico>, label: &str, shortcut: &str, danger: bool) -> Response {
+    let resp = menu_row(ui, pal, ty, icon, label, shortcut, danger);
+    if resp.clicked() {
+        ui.close();
+    }
+    resp
+}
+
+/// A submenu trigger must stay open when clicked.
+pub fn submenu_trigger(ui: &mut Ui, pal: &Palette, ty: Type, icon: Icon, label: &str) -> Response {
+    let resp = menu_row(ui, pal, ty, Some(icon.into()), label, "", false);
+    let arrow = Rect::from_center_size(resp.rect.right_center() - vec2(sp::S2, 0.0), Vec2::splat(12.0));
+    icons::paint(ui.painter(), Icon::AngleRight, arrow, pal.text_2);
+    resp
+}
+
+fn menu_row(ui: &mut Ui, pal: &Palette, ty: Type, icon: Option<Ico>, label: &str, shortcut: &str, danger: bool) -> Response {
     let w = ui.available_width().min(MENU_W);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, sp::S4), Sense::click());
     if resp.hovered() {
@@ -209,9 +225,6 @@ pub fn menu_item(ui: &mut Ui, pal: &Palette, ty: Type, icon: Option<Ico>, label:
         text_right(ui.painter(), pos2(rect.max.x - sp::S1, rect.center().y), shortcut, ty.caption(), pal.text_3).width() + sp::S2
     };
     text_left(ui.painter(), pos2(x, rect.center().y), label, ty.body(), color, rect.max.x - x - sw - sp::S1);
-    if resp.clicked() {
-        ui.close();
-    }
     resp
 }
 

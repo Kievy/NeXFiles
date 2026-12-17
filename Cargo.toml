@@ -1,14 +1,15 @@
 [package]
 name = "nexfiles"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2024"
 description = "NeXFiles - a fast, lightweight file explorer for Windows"
 license = "MIT"
 
 [dependencies]
+sha2 = "0.10"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "clipboard"] }
 fontique = "0.13"
-resvg = { version = "0.51", default-features = false }
+resvg = { version = "0.51", default-features = false, features = ["system-fonts", "raster-images"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -19,6 +20,15 @@ qrcode = { version = "0.14", default-features = false }
 windows-core = "0.101"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+stet = { version = "0.13", default-features = false, features = ["render"] }
+pdf-docx = { version = "1.6.0", default-features = false }
+docxide-pdf = { version = "0.23.2", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "avif", "ico", "gif", "bmp", "tiff"] }
+rtf-parser-tt = "0.7"
+roxmltree = "0.21"
+docboss-doc = "0.3"
+docboss-output = "0.3"
+webp = { version = "0.3.1", default-features = false }
 
 [dev-dependencies]
 fatfs = "0.3.6"
@@ -50,6 +60,7 @@ features = [
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
   "Win32_System_Threading",
+  "Win32_System_JobObjects",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",

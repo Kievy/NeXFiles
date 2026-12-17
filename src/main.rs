@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod artwork;
 mod archive;
 mod disk;
 mod fileops;
@@ -23,6 +24,7 @@ mod overview;
 mod preview;
 mod editor;
 mod custom_icon;
+mod convert;
 mod picker;
 mod props;
 mod recycle;

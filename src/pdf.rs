@@ -167,6 +167,16 @@ pub fn host_main(args: &[String]) -> i32 {
     0
 }
 
+pub(crate) fn first_page(path: &Path, px: u32) -> Option<ColorImage> {
+    unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str())).ok()?.join().ok()?;
+    let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.join().ok()?;
+    let size = doc.GetPage(0).ok()?.Size().ok()?;
+    if !(size.Width > 0. && size.Height > 0. && size.Height / size.Width <= 2048.) { return None; }
+    let width = (px as f32 * size.Width / size.Width.max(size.Height)).round().max(1.) as u32;
+    render(&doc, 0, width)
+}
+
 fn render(doc: &PdfDocument, page: u32, width: u32) -> Option<ColorImage> {
     let p = doc.GetPage(page).ok()?;
     let stream = InMemoryRandomAccessStream::new().ok()?;
