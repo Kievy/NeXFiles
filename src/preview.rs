@@ -22,6 +22,7 @@ const MAX_BYTES: usize = 192 * 1024;
 const MAX_LINES: usize = 1500;
 
 pub struct TextData {
+    table: Option<crate::csv_preview::Table>,
     pub text: String,
     pub lines: usize,
     pub truncated: bool,
@@ -280,6 +281,13 @@ fn load_text(path: &Path) -> TextState {
         let b = buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf);
         String::from_utf8_lossy(b).into_owned()
     };
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("csv")) {
+        let table = crate::csv_preview::Table::parse(&text);
+        return TextState::Ready(Arc::new(TextData {
+            lines: table.rows.len(), truncated: truncated_bytes || table.partial,
+            text: String::new(), source: None, table: Some(table),
+        }));
+    }
     let text = text.replace("\r\n", "\n").replace('\t', "    ");
     let total_lines = text.lines().count();
     let (text, truncated_lines) = if total_lines > MAX_LINES {
@@ -290,7 +298,7 @@ fn load_text(path: &Path) -> TextState {
     };
     let lines = text.lines().count().max(1);
     let source = if truncated_bytes { None } else { crate::editor::Source::decode(buf) };
-    TextState::Ready(Arc::new(TextData { text, lines, truncated: truncated_bytes || truncated_lines, source }))
+    TextState::Ready(Arc::new(TextData { table: None, text, lines, truncated: truncated_bytes || truncated_lines, source }))
 }
 
 fn is_textual(e: &Entry) -> bool {
@@ -323,7 +331,7 @@ impl App {
         let w = inner.width();
         let mut y = inner.min.y;
 
-        let code = self.settings.preview_code && !e.is_dir && is_textual(&e);
+        let code = !e.is_dir && (e.ext == "csv" || (self.settings.preview_code && is_textual(&e)));
         let archive = live && !e.is_dir && e.kind == Kind::Archive && crate::archive::is_archive(&e.path);
         let pdf = live && !e.is_dir && e.kind == Kind::Pdf;
         let playable = live && !e.is_dir && crate::media::is_playable(&e.ext) && matches!(e.kind, Kind::Video | Kind::Audio);
@@ -346,7 +354,7 @@ impl App {
             let h = (inner.height() * 0.58).clamp(160.0, 640.0);
             let box_rect = Rect::from_min_size(pos2(inner.min.x, y), vec2(w, h));
             let mut content = box_rect;
-            if live && !self.recycle_items.contains_key(&e.path)
+            if live && e.ext != "csv" && !self.recycle_items.contains_key(&e.path)
                 && let Some(TextState::Ready(data)) = &self.preview.text
             {
                 let bar = Rect::from_min_size(box_rect.min, vec2(w, sp::S4));
@@ -551,7 +559,11 @@ impl App {
             if let Some(TextState::Ready(t)) = &self.preview.text {
                 let lang = lang_of(&e.ext).unwrap_or("texto");
                 rows.push(("Linhas", format!("{}{}", t.lines, if t.truncated { "+" } else { "" })));
-                rows.push(("Linguagem", lang.to_string()));
+                if let Some(table) = &t.table {
+                    rows.push(("Colunas", table.columns.to_string()));
+                } else {
+                    rows.push(("Linguagem", lang.to_string()));
+                }
             }
         }
         if binned.is_none() {
@@ -1026,6 +1038,10 @@ impl App {
                 return;
             }
         };
+        if let Some(table) = &data.table {
+            table.show(ui, rect, &e.path, &pal, ty, data.truncated);
+            return;
+        }
         let font = ty.mono();
         let key = (e.path.clone(), font.size.to_bits(), pal.dark, ui.ctx().pixels_per_point().to_bits());
         if self.preview.galley_key.as_ref() != Some(&key) {

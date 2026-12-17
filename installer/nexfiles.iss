@@ -1,9 +1,9 @@
 ; NeXFiles installer (Inno Setup 6).
-; Build:  iscc /DAppVersion=0.5.4 installer\nexfiles.iss
+; Build:  iscc /DAppVersion=0.5.5 installer\nexfiles.iss
 ; Output: dist\NeXFiles-Setup-<versão>.exe
 
 #ifndef AppVersion
-  #define AppVersion "0.5.4"
+  #define AppVersion "0.5.5"
 #endif
 
 [Setup]
@@ -50,6 +50,9 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 [Icons]
 Name: "{autoprograms}\NeXFiles"; Filename: "{app}\NeXFiles.exe"
 Name: "{autodesktop}\NeXFiles"; Filename: "{app}\NeXFiles.exe"; Tasks: desktopicon
+
+[UninstallRun]
+Filename: "{app}\NeXFiles.exe"; Parameters: "--remove-integration"; Flags: runhidden waituntilterminated skipifdoesntexist
 
 [Run]
 Filename: "{app}\NeXFiles.exe"; Description: "{cm:LaunchProgram,NeXFiles}"; Flags: nowait postinstall skipifsilent

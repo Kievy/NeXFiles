@@ -397,10 +397,28 @@ fn preview(app: &mut App, ui: &mut Ui) {
     toggle_row(app, ui, "Imagens", "Miniaturas e dimensões", |s| &mut s.preview_images);
     toggle_row(app, ui, "Vídeos", "Quadro do vídeo pelo Windows", |s| &mut s.preview_videos);
     toggle_row(app, ui, "Código e texto", "Com realce de sintaxe e números de linha", |s| &mut s.preview_code);
-    toggle_row(app, ui, "Miniaturas na grade", "Imagens, vídeos e PDFs na visualização em grade", |s| &mut s.grid_thumbnails);
+    toggle_row(app, ui, "Miniaturas", "Imagens em lista, colunas e grade. Outros formatos na grade", |s| &mut s.grid_thumbnails);
 }
 
 fn behaviour(app: &mut App, ui: &mut Ui) {
+    use crate::integration::Action;
+    let pal = app.pal.clone();
+    for (action, label, hint) in [
+        (Action::Folders, "Gerenciador de arquivos padrão", "Abrir pastas do sistema de arquivos com o NeXFiles"),
+        (Action::Shortcut, "Abrir com Win + E", "Também pode afetar o ícone do Explorador na barra de tarefas"),
+    ] {
+        let before = action.enabled();
+        let mut enabled = before;
+        widgets::setting_row(ui, &pal, app.ty, label, hint, |ui| {
+            widgets::toggle(ui, &pal, &mut enabled);
+        });
+        if enabled != before {
+            if let Err(err) = action.apply(enabled) {
+                app.toast(format!("Integração com o Windows: {err}"), true);
+            }
+        }
+        divider(app, ui);
+    }
     toggle_row(app, ui, "Confirmar antes de mover para a Lixeira", "Exclusão permanente (Shift+Del) sempre confirma", |s| &mut s.confirm_delete);
     divider(app, ui);
     toggle_row(app, ui, "Reabrir abas ao iniciar", "Restaura as abas e painéis da última sessão", |s| &mut s.restore_tabs);

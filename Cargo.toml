@@ -1,11 +1,13 @@
 [package]
 name = "nexfiles"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 description = "NeXFiles - a fast, lightweight file explorer for Windows"
 license = "MIT"
 
 [dependencies]
+csv = "1.4"
+winreg = { version = "0.56", features = ["transactions"] }
 sha2 = "0.10"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "system_fonts", "clipboard"] }
 fontique = "0.13"

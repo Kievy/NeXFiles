@@ -486,6 +486,13 @@ impl App {
     /// Small (16 pt) icon for a row, using the shell icon for apps/shortcuts.
     fn paint_small_icon(&mut self, ui: &Ui, e: &Entry, rect: Rect, hl: Highlight) {
         let ppp = ui.ctx().pixels_per_point();
+        if self.settings.grid_thumbnails && e.kind == crate::fsmodel::Kind::Image {
+            if let Some((tex, size)) = self.thumbs.get(&e.path, bucket(sp::ICON * ppp), ThumbKind::Thumbnail) {
+                let fit = fit_rect(rect, size);
+                ui.painter().image(tex, fit, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
+                return;
+            }
+        }
         if e.kind.wants_shell_icon() {
             if let Some((tex, _)) = self.thumbs.get(&e.path, bucket(sp::ICON * ppp), ThumbKind::Icon) {
                 ui.painter().image(tex, icons::snap(rect, ppp), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

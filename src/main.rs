@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod csv_preview;
+mod integration;
 mod artwork;
 mod archive;
 mod disk;

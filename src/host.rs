@@ -18,6 +18,7 @@ pub fn dispatch() -> Option<i32> {
     let kind = args.next()?;
     let rest: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
     match kind.to_str()? {
+        "--remove-integration" => Some(crate::integration::remove()),
         "--nx-art" => Some(crate::artwork::host_main(&rest)),
         "--nx-pdf" => Some(crate::pdf::host_main(&rest)),
         "--nx-media" => Some(crate::media::host_main(&rest)),
