@@ -3,6 +3,7 @@
 mod app;
 mod csv_preview;
 mod integration;
+mod win_e;
 mod artwork;
 mod archive;
 mod disk;

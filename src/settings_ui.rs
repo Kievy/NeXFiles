@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::settings::{Accent, Backdrop, Density, FontChoice, ThemeMode, ViewMode};
-use crate::theme::sp;
+use crate::theme::{sp, Type};
 use crate::widgets::{self, cr};
 use eframe::egui::{self, Align2, Color32, Id, Key, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
@@ -400,23 +400,42 @@ fn preview(app: &mut App, ui: &mut Ui) {
     toggle_row(app, ui, "Miniaturas", "Imagens em lista, colunas e grade. Outros formatos na grade", |s| &mut s.grid_thumbnails);
 }
 
+fn integration_row(ui: &mut Ui, pal: &crate::theme::Palette, ty: Type, label: &str, hint: &str, enabled: &mut bool) -> (Rect, bool) {
+    let mut toggle = Rect::NOTHING;
+    let mut test = false;
+    widgets::setting_row(ui, pal, ty, label, hint, |ui| {
+        toggle = widgets::toggle(ui, pal, enabled).rect;
+        if *enabled {
+            ui.add_space(sp::S1);
+            test = widgets::pill_button(ui, pal, ty, "Testar")
+                .on_hover_text("Testa a associação do Windows e verifica o programa iniciado. Não simula o teclado.").clicked();
+        }
+    });
+    (toggle, test)
+}
+
 fn behaviour(app: &mut App, ui: &mut Ui) {
     use crate::integration::Action;
     let pal = app.pal.clone();
     for (action, label, hint) in [
         (Action::Folders, "Gerenciador de arquivos padrão", "Abrir pastas do sistema de arquivos com o NeXFiles"),
-        (Action::Shortcut, "Abrir com Win + E", "Também pode afetar o ícone do Explorador na barra de tarefas"),
+        (Action::Shortcut, "Abrir com Win + E", "Atalho direto com o app aberto. Fechado, depende do Windows."),
     ] {
         let before = action.enabled();
         let mut enabled = before;
-        widgets::setting_row(ui, &pal, app.ty, label, hint, |ui| {
-            widgets::toggle(ui, &pal, &mut enabled);
-        });
+        let (_, test) = integration_row(ui, &pal, app.ty, label, hint, &mut enabled);
+        if test && before {
+            match action.test() {
+                Ok(()) => app.toast("O Windows iniciou o NeXFiles", false),
+                Err(err) => app.toast(err, true),
+            }
+        }
         if enabled != before {
             if let Err(err) = action.apply(enabled) {
                 app.toast(format!("Integração com o Windows: {err}"), true);
             } else {
-                app.toast(if enabled { "Integração ativada para este usuário" } else { "Integração desativada" }, false);
+                app.sync_win_e();
+                app.toast(if enabled { "Associação registrada. Use Testar para conferir." } else { "Integração desativada" }, false);
             }
         }
         divider(app, ui);
@@ -557,4 +576,43 @@ fn updates(app: &mut App, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         app.restart_to_update(&ctx);
     }
+}
+
+#[test]
+fn integration_click_is_applied_once() {
+    use egui::{Event, PointerButton, Modifiers};
+    let ctx = egui::Context::default();
+    let pal = crate::theme::Palette::from_settings(&Default::default());
+    let ty = crate::theme::Type { base: 14. };
+    let mut states = [false; 2];
+    let mut clicks = Vec::new();
+    let mut frame = |events| {
+        let mut positions = [egui::Pos2::ZERO; 2];
+        let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.set_width(420.);
+                for i in 0..2 {
+                    let before = states[i];
+                    let mut enabled = before;
+                    positions[i] = integration_row(ui, &pal, ty, "Windows", "Hint", &mut enabled).0.center();
+                    if enabled != before {
+                        clicks.push(i);
+                        states[i] = enabled;
+                    }
+                }
+            });
+        });
+        output.textures_delta.clear();
+        positions
+    };
+    frame(vec![]);
+    for pos in frame(vec![]) {
+        frame(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE }]);
+        }
+        frame(vec![]);
+    }
+    assert_eq!(clicks, vec![0,1]);
+    assert_eq!(states, [true,true]);
 }

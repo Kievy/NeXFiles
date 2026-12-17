@@ -292,6 +292,9 @@ pub struct DragState {
 }
 
 pub struct App {
+    pub win_e: Option<crate::win_e::Binding>,
+    win_e_check: std::time::Instant,
+    win_e_enabled: bool,
     pub settings: Settings,
     saved: Settings,
     dirty_since: Option<Instant>,
@@ -511,6 +514,9 @@ impl App {
             drives_at: Instant::now(),
             recents: None,
             recents_rx: None,
+            win_e: None,
+            win_e_check: std::time::Instant::now(),
+            win_e_enabled: false,
             ops_tx,
             ops_rx,
             ops_running: 0,
@@ -561,7 +567,23 @@ impl App {
         if app.settings.lan_autostart {
             app.lan.start();
         }
+        app.sync_win_e();
         app
+    }
+
+    pub fn sync_win_e(&mut self) {
+        self.win_e_check = std::time::Instant::now();
+        let enabled = crate::integration::Action::Shortcut.enabled();
+        if enabled == self.win_e_enabled { return; }
+        self.win_e_enabled = enabled;
+        if enabled {
+            match crate::win_e::Binding::start() {
+                Ok(binding) => self.win_e = Some(binding),
+                Err(e) => self.toast(format!("Win + E disponível apenas pelo Windows: {e}"), true),
+            }
+        } else {
+            self.win_e = None;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1181,6 +1203,9 @@ impl App {
     }
 
     fn pump(&mut self, ctx: &egui::Context) {
+        if self.win_e_check.elapsed().as_secs() >= 2 {
+            self.sync_win_e();
+        }
         let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         if minimized && !self.minimized {
             self.trim_memory();

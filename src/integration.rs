@@ -1,12 +1,14 @@
 //! Opt-in per-user shell associations. Never replace a third-party override.
 use std::io;
-use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHCNF_IDLIST, SHChangeNotify};
 use winreg::{HKCU, RegKey, transaction::Transaction};
 
 const FOLDER: &str = r"Directory\shell";
+const DIRECTORY_OPEN: &str = r"Directory\shell\open\command";
 const VERB: &str = r"Directory\shell\NeXFiles\command";
 const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
 const OPEN: &str = r"Folder\shell\open\command";
+const NEW_WINDOW: &str = r"Folder\shell\opennewwindow\command";
 const EXPLORE: &str = r"Folder\shell\explore\command";
 const WIN_OPEN: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command";
 #[derive(Clone, Copy)]
@@ -37,6 +39,10 @@ impl Action {
                 (OPEN, "DelegateExecute", String::new()),
                 (EXPLORE, "", format!("\"{exe}\" --nx-folder \"%1\"")),
                 (EXPLORE, "DelegateExecute", String::new()),
+                (NEW_WINDOW, "", format!("\"{exe}\" --nx-folder \"%1\"")),
+                (NEW_WINDOW, "DelegateExecute", String::new()),
+                (DIRECTORY_OPEN, "", format!("\"{exe}\" --nx-folder \"%1\"")),
+                (DIRECTORY_OPEN, "DelegateExecute", String::new()),
             ],
             Self::Shortcut => vec![
                 (WIN_E, "", format!("\"{exe}\"")),
@@ -74,13 +80,14 @@ impl Action {
     fn change(self, root: &RegKey, on: bool) -> io::Result<()> {
         let txn = Transaction::new()?;
         let legacy = self.legacy(root);
-        for (i, (path, name, expected)) in self.entries()?.into_iter().enumerate() {
-            if on && legacy && i < 2 {
-                continue;
-            }
+        for (path, name, expected) in self.entries()? {
             let (key, _) = root.create_subkey_transacted(path, &txn)?;
             let existing = value(&key, name)?;
             if on {
+                // Older versions may already own some of these commands.
+                if legacy && existing.as_ref() == Some(&expected) {
+                    continue;
+                }
                 if existing.is_some() {
                     return Err(io::Error::other(
                         "Já existe uma associação personalizada. Ela foi preservada.",
@@ -98,7 +105,7 @@ impl Action {
         }
         if !on {
             let paths: &[&str] = match self {
-                Self::Folders => &[VERB, OPEN, EXPLORE],
+                Self::Folders => &[VERB, OPEN, EXPLORE, NEW_WINDOW, DIRECTORY_OPEN],
                 Self::Shortcut => &[WIN_E, WIN_OPEN],
             };
             for mut path in paths.iter().copied() {
@@ -116,13 +123,73 @@ impl Action {
         }
         txn.commit()
     }
+    // Route the test through Windows instead of starting NeXFiles directly.
+    pub fn test(self) -> Result<(), String> {
+        use windows::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW},
+            UI::{
+                Shell::{
+                    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+                },
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            },
+        };
+        use windows::core::{PCWSTR, w};
+        let home = std::env::var_os("USERPROFILE").ok_or("Perfil indisponível")?;
+        let folder = crate::shell::wide(std::path::Path::new(&home));
+        let (verb, item) = match self {
+            Self::Folders => (PCWSTR::null(), PCWSTR(folder.as_ptr())),
+            Self::Shortcut => (
+                w!("opennewwindow"),
+                w!("shell:::{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"),
+            ),
+        };
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: verb,
+            lpFile: item,
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut info) }.map_err(|e| e.to_string())?;
+        if info.hProcess.is_invalid() {
+            return Err("O Windows não informou qual aplicativo abriu. Confira a janela.".into());
+        }
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        let result = unsafe {
+            let result = QueryFullProcessImageNameW(
+                info.hProcess,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            );
+            let _ = CloseHandle(info.hProcess);
+            result
+        };
+        result.map_err(|e| e.to_string())?;
+        let actual = String::from_utf16_lossy(&buf[..len as usize]);
+        let expected = std::env::current_exe().map_err(|e| e.to_string())?;
+        if !actual.eq_ignore_ascii_case(&expected.to_string_lossy()) {
+            return Err(format!(
+                "O Windows iniciou {} em vez do NeXFiles.",
+                std::path::Path::new(&actual)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            ));
+        }
+        Ok(())
+    }
     pub fn apply(self, on: bool) -> io::Result<()> {
         let (root, _) = HKCU.create_subkey(r"Software\Classes")?;
         self.change(&root, on)?;
-        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None) };
         if on && !self.active(&winreg::HKCR).unwrap_or(false) {
             self.change(&root, false)?;
-            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None) };
             return Err(io::Error::other(
                 "O Windows não reconheceu os comandos. A alteração foi desfeita.",
             ));
@@ -162,6 +229,12 @@ fn isolated_associations() {
                 root.create_subkey(path)?.0.set_value(name, &expected)?;
             }
             assert!(action.legacy(&root));
+            if matches!(action, Action::Folders) {
+                for (path, name, expected) in action.entries()?.into_iter().skip(2).take(4) {
+                    root.create_subkey(path)?.0.set_value(name, &expected)?;
+                }
+                assert!(!action.active(&root).unwrap_or(false));
+            }
             action.change(&root, true)?;
             assert!(action.active(&root)?);
             let merged = winreg::HKCR.open_subkey(&class)?;
