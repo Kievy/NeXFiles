@@ -511,10 +511,18 @@ pub fn drives() -> Vec<Drive> {
 // Recycle Bin
 
 pub fn recycle_bin_info() -> (u64, u64) {
+    query_bin().unwrap_or_default()
+}
+
+pub fn bin_is_empty() -> bool {
+    matches!(query_bin(), Some((_, 0)))
+}
+
+fn query_bin() -> Option<(u64, u64)> {
     let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     match unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) } {
-        Ok(()) => (info.i64Size.max(0) as u64, info.i64NumItems.max(0) as u64),
-        Err(_) => (0, 0),
+        Ok(()) => Some((info.i64Size.max(0) as u64, info.i64NumItems.max(0) as u64)),
+        Err(_) => None,
     }
 }
 

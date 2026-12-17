@@ -48,6 +48,7 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     crash_log();
+    integration::upgrade();
     let settings = settings::Settings::load();
     let [w, h] = settings.window_size;
     let viewport = egui::ViewportBuilder::default()

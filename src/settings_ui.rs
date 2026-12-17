@@ -415,6 +415,8 @@ fn behaviour(app: &mut App, ui: &mut Ui) {
         if enabled != before {
             if let Err(err) = action.apply(enabled) {
                 app.toast(format!("Integração com o Windows: {err}"), true);
+            } else {
+                app.toast(if enabled { "Integração ativada para este usuário" } else { "Integração desativada" }, false);
             }
         }
         divider(app, ui);

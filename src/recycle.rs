@@ -130,13 +130,28 @@ pub fn purge(items: &[Item], job: &crate::jobs::Job) -> Result<(), String> {
 /// Empty the whole bin with our own progress (no Explorer dialog).
 pub fn empty(job: &crate::jobs::Job) -> Result<(), String> {
     let items = list();
+    let had_items = !items.is_empty() || crate::shell::recycle_bin_info().1 > 0;
     let r = purge(&items, job);
-    if r.is_ok() {
+    if r.is_ok() && !job.cancelled() {
         // Whatever we couldn't read as $I/$R pairs, and the shell's own
         // "bin is empty" state: silently (no confirmation, progress or sound).
         crate::shell::empty_recycle_bin_quiet();
+        if had_items && !job.cancelled() && crate::shell::bin_is_empty() {
+            play_empty_sound();
+        }
     }
     r
+}
+
+fn play_empty_sound() {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn PlaySoundW(sound: *const u8, module: isize, flags: u32) -> i32;
+    }
+    // Static WAV stays alive for asynchronous playback. No default beep on failure.
+    const WAV: &[u8] = include_bytes!("../assets/empty.wav");
+    const ASYNC_MEMORY_NODEFAULT: u32 = 1 | 4 | 2;
+    unsafe { PlaySoundW(WAV.as_ptr(), 0, ASYNC_MEMORY_NODEFAULT); }
 }
 
 fn remove_file_force(p: &Path) -> std::io::Result<()> {

@@ -6,6 +6,9 @@ use winreg::{HKCU, RegKey, transaction::Transaction};
 const FOLDER: &str = r"Directory\shell";
 const VERB: &str = r"Directory\shell\NeXFiles\command";
 const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
+const OPEN: &str = r"Folder\shell\open\command";
+const EXPLORE: &str = r"Folder\shell\explore\command";
+const WIN_OPEN: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open\command";
 #[derive(Clone, Copy)]
 pub enum Action {
     Folders,
@@ -21,20 +24,38 @@ fn value(key: &RegKey, name: &str) -> io::Result<Option<String>> {
 }
 
 impl Action {
-    fn entries(self) -> io::Result<[(&'static str, &'static str, String); 2]> {
+    fn entries(self) -> io::Result<Vec<(&'static str, &'static str, String)>> {
         let exe = std::env::current_exe()?;
         let exe = exe
             .to_str()
             .ok_or_else(|| io::Error::other("Caminho inválido"))?;
         Ok(match self {
-            Self::Folders => [
+            Self::Folders => vec![
                 (VERB, "", format!("\"{exe}\" \"%1\"")),
                 (FOLDER, "", "NeXFiles".into()),
+                (OPEN, "", format!("\"{exe}\" --nx-folder \"%1\"")),
+                (OPEN, "DelegateExecute", String::new()),
+                (EXPLORE, "", format!("\"{exe}\" --nx-folder \"%1\"")),
+                (EXPLORE, "DelegateExecute", String::new()),
             ],
-            Self::Shortcut => [
+            Self::Shortcut => vec![
                 (WIN_E, "", format!("\"{exe}\"")),
                 (WIN_E, "DelegateExecute", String::new()),
+                (WIN_OPEN, "", format!("\"{exe}\"")),
+                (WIN_OPEN, "DelegateExecute", String::new()),
             ],
+        })
+    }
+    fn legacy(self, root: &RegKey) -> bool {
+        self.entries().is_ok_and(|entries| {
+            entries.into_iter().take(2).all(|(path, name, expected)| {
+                root.open_subkey(path)
+                    .and_then(|k| value(&k, name))
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    == Some(&expected)
+            })
         })
     }
     fn active(self, root: &RegKey) -> io::Result<bool> {
@@ -52,7 +73,11 @@ impl Action {
     }
     fn change(self, root: &RegKey, on: bool) -> io::Result<()> {
         let txn = Transaction::new()?;
-        for (path, name, expected) in self.entries()? {
+        let legacy = self.legacy(root);
+        for (i, (path, name, expected)) in self.entries()?.into_iter().enumerate() {
+            if on && legacy && i < 2 {
+                continue;
+            }
             let (key, _) = root.create_subkey_transacted(path, &txn)?;
             let existing = value(&key, name)?;
             if on {
@@ -72,19 +97,21 @@ impl Action {
             }
         }
         if !on {
-            let mut path = match self {
-                Self::Folders => VERB,
-                Self::Shortcut => WIN_E,
+            let paths: &[&str] = match self {
+                Self::Folders => &[VERB, OPEN, EXPLORE],
+                Self::Shortcut => &[WIN_E, WIN_OPEN],
             };
-            while path != FOLDER && path != "CLSID" {
-                let (key, _) = root.create_subkey_transacted(path, &txn)?;
-                let info = key.query_info()?;
-                if info.values != 0 || info.sub_keys != 0 {
-                    break;
+            for mut path in paths.iter().copied() {
+                while path != FOLDER && path != "CLSID" && path != r"Folder\shell" {
+                    let (key, _) = root.create_subkey_transacted(path, &txn)?;
+                    let info = key.query_info()?;
+                    if info.values != 0 || info.sub_keys != 0 {
+                        break;
+                    }
+                    drop(key);
+                    root.delete_subkey_transacted(path, &txn)?;
+                    path = path.rsplit_once('\\').unwrap().0;
                 }
-                drop(key);
-                root.delete_subkey_transacted(path, &txn)?;
-                path = path.rsplit_once('\\').unwrap().0;
             }
         }
         txn.commit()
@@ -93,7 +120,25 @@ impl Action {
         let (root, _) = HKCU.create_subkey(r"Software\Classes")?;
         self.change(&root, on)?;
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+        if on && !self.active(&winreg::HKCR).unwrap_or(false) {
+            self.change(&root, false)?;
+            unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+            return Err(io::Error::other(
+                "O Windows não reconheceu os comandos. A alteração foi desfeita.",
+            ));
+        }
         Ok(())
+    }
+}
+// Upgrade only a complete v0.5.5 registration owned by this executable.
+pub fn upgrade() {
+    let Ok(root) = HKCU.open_subkey(r"Software\Classes") else {
+        return;
+    };
+    for action in [Action::Folders, Action::Shortcut] {
+        if action.legacy(&root) && !action.enabled() {
+            let _ = action.apply(true);
+        }
     }
 }
 pub fn remove() -> i32 {
@@ -108,10 +153,21 @@ pub fn remove() -> i32 {
 
 #[test]
 fn isolated_associations() {
-    let path = format!(r"Software\NeXFiles-Test-{}", crate::util::now_nanos());
+    let class = format!("NeXFiles-Test-{}", crate::util::now_nanos());
+    let path = format!(r"Software\Classes\{class}");
     let (root, _) = HKCU.create_subkey(&path).unwrap();
     let run = || -> io::Result<()> {
         for action in [Action::Folders, Action::Shortcut] {
+            for (path, name, expected) in action.entries()?.into_iter().take(2) {
+                root.create_subkey(path)?.0.set_value(name, &expected)?;
+            }
+            assert!(action.legacy(&root));
+            action.change(&root, true)?;
+            assert!(action.active(&root)?);
+            let merged = winreg::HKCR.open_subkey(&class)?;
+            assert!(action.active(&merged)?);
+            drop(merged);
+            action.change(&root, false)?;
             action.change(&root, true)?;
             assert!(action.active(&root)?);
             action.change(&root, false)?;

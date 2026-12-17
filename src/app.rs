@@ -472,7 +472,11 @@ impl App {
         theme::apply_style(&ctx, &pal, &settings);
 
         let places = KnownFolders::load();
-        let start = std::env::args().nth(1).map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| places.home.clone());
+        let arg = std::env::args_os().nth(1);
+        let start = if arg.as_deref() == Some(std::ffi::OsStr::new("--nx-folder")) {
+            std::env::args_os().nth(2)
+        } else { arg };
+        let start = start.map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| places.home.clone());
         let (ops_tx, ops_rx) = channel();
         let drives = Arc::new(Mutex::new(shell::drives()));
 
@@ -548,7 +552,7 @@ impl App {
         app.tabs.push(Tab::new(vec![Pane::new(Location::Dir(start.clone()))], 0));
         app.ensure_dir(&start);
         // Reopen the last session (unless a folder was passed on the command line).
-        if app.settings.restore_tabs && std::env::args().nth(1).is_none() {
+        if app.settings.restore_tabs && std::env::args_os().nth(1).is_none() {
             app.restore_session();
         }
         if let Some(h) = hwnd_of(cc) {

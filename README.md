@@ -54,7 +54,7 @@ Na página de [**Releases**](https://github.com/Kievy/NeXFiles/releases/latest),
 | 🪶 **Leve** | O índice de busca só é carregado quando você busca e sai da memória quando fica parado; ao minimizar, o app devolve a memória ao Windows. |
 | 🗜️ **Arquivos compactados** | Duplo clique extrai `.zip`, `.7z`, `.rar`, `.tar.*` e `.cab` ali mesmo; também há **Extrair para…** (com seletor de pasta próprio) e **Compactar em .zip**. No painel de pré-visualização dá para navegar pelas pastas do arquivo, abrir um item ou extrair só os selecionados. |
 | 📋 **Copiar e mover com progresso** | Cópia feita pelo próprio app: velocidade, tempo restante, cancelar e um diálogo próprio para nomes repetidos (substituir, ignorar, manter ambos). Mover no mesmo disco é instantâneo. |
-| 🗑️ **Lixeira integrada** | Veja, restaure e exclua de vez os itens da Lixeira sem sair do app, com o local original e a data de exclusão. |
+| 🗑️ **Lixeira integrada** | Veja, restaure e exclua de vez os itens da Lixeira sem sair do app, com o local original e a data de exclusão. Um som breve confirma o esvaziamento da Lixeira. |
 | ℹ️ **Propriedades** | Janela própria com tamanho (calculado em segundo plano), tamanho em disco, datas, atributos e renomear; também para discos e seleções múltiplas. `Alt+Enter` |
 | ↔️ **Integração com o Windows** | Copiar/colar compatível com o Explorer, arrastar para outros apps, “Abrir com…”, terminal aqui e Lixeira com contador. |
 
